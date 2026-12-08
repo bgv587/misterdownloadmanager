@@ -509,6 +509,13 @@ pub struct Settings {
     /// the keys it changed (`merge_changes`), so a list emptied there must still be a key.
     #[serde(default)]
     pub allowed_certs: Vec<mdm_engine::AllowedCert>,
+    /// Options → Sites Logins → Hugging Face mirror: how a file of `huggingface.co` (or
+    /// `hf.co`) is fetched besides its own address, as `mdm_engine::hfmirror` reads it: 0 every
+    /// mirror that serves the same file (the default), 1 `hf-mirror.net`, 2 `hf-mirror.com`,
+    /// 3 `aifasthub.com`, 4 Hugging Face's own servers only. A mirror's parts count only once
+    /// it is shown to serve the same bytes, and it gets no login, cookie or token.
+    #[serde(default)]
+    pub hf_mirror: u8,
     /// Options → Accounts (#44): debrid service accounts, in the order they are asked.
     pub debrid_accounts: Vec<DebridAccount>,
     /// "Download supported file-host links through these accounts".
@@ -867,6 +874,7 @@ impl Default for Settings {
             ftp_passive: true,
             site_logins: Vec::new(),
             allowed_certs: Vec::new(),
+            hf_mirror: mdm_engine::hfmirror::AUTO,
             debrid_accounts: Vec::new(),
             debrid_on: true,
             debrid_torrents: false,

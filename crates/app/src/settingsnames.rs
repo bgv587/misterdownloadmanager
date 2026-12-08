@@ -71,6 +71,22 @@ const DNS_MODES: &[(&str, &str)] = &[
     ("3", crate::i18n::mark("DNS over HTTPS")),
 ];
 
+/// Options → Sites Logins → Hugging Face mirror's choices, as `mdm_engine::hfmirror` numbers
+/// them.
+const HF_MIRRORS: &[(&str, &str)] = &[
+    (
+        "0",
+        crate::i18n::mark("Automatic (every mirror that serves the same file)"),
+    ),
+    (
+        "1",
+        crate::i18n::mark("hf-mirror.net (large files stay on the mirror)"),
+    ),
+    ("2", crate::i18n::mark("hf-mirror.com")),
+    ("3", crate::i18n::mark("aifasthub.com")),
+    ("4", crate::i18n::mark("Direct (huggingface.co)")),
+];
+
 const DUPLICATE: &[(&str, &str)] = &[
     ("0", crate::options::DUPLICATE[0]),
     ("1", crate::options::DUPLICATE[1]),
@@ -718,6 +734,12 @@ pub const NAMES: &[(&str, &str, How)] = &[
         "dns_fallback",
         crate::i18n::mark("If it can't be reached, use the system's DNS"),
         How::Plain,
+    ),
+    (
+        "hf_mirror",
+        // i18n: Import settings: Options → Sites Logins → Hugging Face mirror: how files of huggingface.co are fetched
+        crate::i18n::mark("Hugging Face mirror"),
+        How::Words(HF_MIRRORS, false),
     ),
     (
         "net_adapter",

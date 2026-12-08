@@ -1553,6 +1553,11 @@ msgstr "បន្ទាប់ពីនោះ កុំព្យូទ័រន�
 msgid "After that, the dial-up connection will be ended."
 msgstr "បន្ទាប់ពីនោះ ការតភ្ជាប់តាមទូរសព្ទនឹងត្រូវបញ្ចប់។"
 
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: aifasthub.com
+msgid "aifasthub.com"
+msgstr ""
+
 #. text in countries.rs
 #. a country's name (where a download's server is)
 #, fuzzy
@@ -2133,6 +2138,11 @@ msgstr "ស្វ័យប្រវត្តិ"
 msgid "Automatic (by file type)"
 msgstr "ស្វ័យប្រវត្តិ (តាមប្រភេទឯកសារ)"
 
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: every mirror that serves the same file, the default
+msgid "Automatic (every mirror that serves the same file)"
+msgstr ""
+
 #. text in settingsnames.rs
 #. Import settings: the site's automatic captions rather than the uploader's subtitles
 #, fuzzy
@@ -2611,7 +2621,6 @@ msgid "Certificate name:"
 msgstr "ឈ្មោះវិញ្ញាបនបត្រ៖"
 
 #. text in the Options window
-#. Options → Sites Logins: button: opens the list of allowed HTTPS site certificates
 #. the trailing ... means it is still going on: keep it
 #, fuzzy
 msgid "Certificates..."
@@ -3756,6 +3765,11 @@ msgstr ""
 msgid "Digits (001 has 3)"
 msgstr "ខ្ទង់ (001 មាន 3)"
 
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: Hugging Face's own servers only
+msgid "Direct (huggingface.co)"
+msgstr ""
+
 #. text in netcheck.rs
 #. the network notice's steps (#2545) when a VPN may be in the way; split tunneling = a VPN's setting for which programs go through it
 msgid "Disconnect the VPN once and try again. If MDM connects then, let MDM through in the VPN's settings (its split tunneling or allowed apps)."
@@ -3994,6 +4008,15 @@ msgstr "ទាញយកឯកសារ"
 #, fuzzy
 msgid "Download File Info"
 msgstr "ព័ត៌មានឯកសារទាញយក"
+
+#. text in the Options window
+#. Options → Sites Logins: the Hugging Face mirror... button's tip: files of the model site huggingface.co can also come through a mirror in China
+msgid "Download Hugging Face files through a mirror in China"
+msgstr ""
+
+#. text in the Options window
+msgid "Download Hugging Face files through:"
+msgstr ""
 
 #. text in phonebrowser.rs
 #. the phone's browser: an image's long-press sheet: download it with MDM
@@ -5746,6 +5769,16 @@ msgstr "ថតកម្មវិធីជំនួយ"
 msgid "Helpers..."
 msgstr "កម្មវិធីជំនួយ..."
 
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: hf-mirror.com
+msgid "hf-mirror.com"
+msgstr ""
+
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: hf-mirror.net, which serves large files itself
+msgid "hf-mirror.net (large files stay on the mirror)"
+msgstr ""
+
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
 #, fuzzy
@@ -5895,6 +5928,17 @@ msgstr "http"
 #, fuzzy
 msgid "https"
 msgstr "https"
+
+#. window title in the Options window; text in settingsnames.rs
+#. window title: Options → Sites Logins → Hugging Face mirror...
+#. Import settings: Options → Sites Logins → Hugging Face mirror: how files of huggingface.co are fetched
+msgid "Hugging Face mirror"
+msgstr ""
+
+#. text in the Options window
+#. the trailing ... means it is still going on: keep it
+msgid "Hugging Face mirror..."
+msgstr ""
 
 #. text in countries.rs
 #. a country's name (where a download's server is)
@@ -9646,6 +9690,11 @@ msgstr "ផ្នែក"
 msgid "Part of a name or folder; patterns: *.srt, *.mkv *.mp4 (any of them), Season 1/*.srt (in that folder); !*sample* leaves out; /e0[1-5]/ is a regular expression."
 msgstr ""
 
+#. text in the Options window
+#. Options → Sites Logins → Hugging Face mirror: what a mirror does and what it never gets
+msgid "Parts of a file come from the mirror beside Hugging Face's own address. A mirror is used only once it is shown to serve the same bytes, and it gets no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts."
+msgstr ""
+
 #. text in the Batch download window; text in batchphone.rs; text in a dialog box; label in the Options window; text in the Options window; text in phonedl.rs; text in phoneoptions.rs; text in a download's Properties window
 #, fuzzy
 msgid "Password"
@@ -11744,7 +11793,7 @@ msgid "Sites send their best quality as separate video and audio. ffmpeg puts th
 msgstr "គេហទំព័រផ្ញើគុណភាពល្អបំផុតរបស់ពួកគេជាវីដេអូ និងសំឡេងដាច់ដោយឡែក។ ffmpeg ដាក់ពួកវាបញ្ចូលគ្នាទៅក្នុងឯកសារមួយដែលចាក់បានគ្រប់ទីកន្លែង។"
 
 #. text in the Options window
-#. Options → Sites Logins: beside the Certificates... button
+#. Options → Sites Logins: the Certificates... button's tip
 #, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "គេហទំព័រដែលអ្នកបានជ្រើសរើសទុកចិត្តលើវិញ្ញាបនបត្ររបស់វា"

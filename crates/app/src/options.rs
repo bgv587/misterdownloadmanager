@@ -107,6 +107,9 @@ enum Sub {
     Rules(Box<RulesEdit>),
     /// Sites Logins → Certificates... (#1964): the allowed HTTPS site certificates.
     Certs(winui::RowList),
+    /// Sites Logins → Hugging Face mirror...: how files of `huggingface.co` are fetched
+    /// (`Settings::hf_mirror`, `mdm_engine::hfmirror`).
+    HfMirror,
     /// Export / Import... (#1891): the settings to a file or the clipboard, and back.
     Transfer,
     /// Import settings: what an import changes, before it is applied, each ticked or not
@@ -3764,35 +3767,45 @@ impl OptionsDialog {
             // i18n: Options → Sites Logins → Use my yt-dlp config file: its tooltip
             "yt-dlp also reads its own config files (on Windows %APPDATA%\\yt-dlp\\config.txt, on Linux and macOS ~/.config/yt-dlp/config). Most of what MDM chooses, the folder, the name and the quality, still wins, but options there that skip or filter videos apply too.",
         ));
-        // Allowed HTTPS certificates (#1964): sites whose certificate the user chose to trust.
-        // i18n: Options → Sites Logins: button: opens the list of allowed HTTPS site certificates
+        // Certificates (#1964) and the Hugging Face mirror, side by side in the room the page
+        // has left; each button's whole explanation is its hover tip.
+        let p = ui.painter().clone();
         let certs_label = crate::i18n::mark("Certificates...");
-        let cw = winui::button_width(&p, certs_label, 103.0).min(200.0);
+        let hf_label = crate::i18n::mark("Hugging Face mirror...");
+        let row = winui::button_row_from_left(
+            &p,
+            &[(certs_label, 21.0, 103.0), (hf_label, 132.0, 150.0)],
+            8.0,
+            404.0,
+            200.0,
+        );
         let certs_btn = winui::button_light(
             ui,
-            r(o, 21.0, 442.0, cw, 21.0),
+            r(o, row[0].0, 442.0, row[0].1, 21.0),
             certs_label,
             ButtonKind::Normal,
             false,
-        );
-        let certs_about = crate::i18n::t(
-            // i18n: Options → Sites Logins: beside the Certificates... button
+        )
+        .on_hover_text(crate::i18n::t(
+            // i18n: Options → Sites Logins: the Certificates... button's tip
             "Sites whose certificate you chose to trust",
-        );
-        let (rect, cut) = winui::label_into(
-            &p,
-            o.x + 21.0 + cw + 8.0,
-            o.y + 457.0,
-            certs_about,
-            LIGHT_TEXT(),
-            o.x + 404.0,
-            o.x + 21.0 + cw + 8.0,
-        );
-        if cut {
-            winui::full_on_hover(ui, rect, "allowed-certs-about", certs_about);
-        }
+        ));
+        let hf_btn = winui::button_light(
+            ui,
+            r(o, row[1].0, 442.0, row[1].1, 21.0),
+            hf_label,
+            ButtonKind::Normal,
+            false,
+        )
+        .on_hover_text(crate::i18n::t(
+            // i18n: Options → Sites Logins: the Hugging Face mirror... button's tip: files of the model site huggingface.co can also come through a mirror in China
+            "Download Hugging Face files through a mirror in China",
+        ));
         if certs_btn.clicked() {
             self.sub = Some(Sub::Certs(Default::default()));
+        }
+        if hf_btn.clicked() {
+            self.sub = Some(Sub::HfMirror);
         }
     }
 
@@ -6361,6 +6374,77 @@ impl OptionsDialog {
             Sub::Rules(edit) => {
                 if let Some(edit) = self.rules_window(ctx, edit) {
                     self.sub = Some(Sub::Rules(edit));
+                }
+            }
+            Sub::HfMirror => {
+                let choices = [
+                    // i18n: Options → Sites Logins → Hugging Face mirror: every mirror that serves the same file, the default
+                    "Automatic (every mirror that serves the same file)",
+                    // i18n: Options → Sites Logins → Hugging Face mirror: hf-mirror.net, which serves large files itself
+                    "hf-mirror.net (large files stay on the mirror)",
+                    // i18n: Options → Sites Logins → Hugging Face mirror: hf-mirror.com
+                    "hf-mirror.com",
+                    // i18n: Options → Sites Logins → Hugging Face mirror: aifasthub.com
+                    "aifasthub.com",
+                    // i18n: Options → Sites Logins → Hugging Face mirror: Hugging Face's own servers only
+                    "Direct (huggingface.co)",
+                ];
+                let mut mode = self
+                    .s
+                    .hf_mirror
+                    .min((mdm_engine::hfmirror::CHOICES - 1) as u8);
+                let out = window(
+                    ctx,
+                    "opt-hf-mirror",
+                    // i18n: window title: Options → Sites Logins → Hugging Face mirror...
+                    "Hugging Face mirror",
+                    [
+                        430.0,
+                        196.0 + crate::app::phone::phone_buttons_extra(ctx, 1),
+                    ],
+                    false,
+                    LIGHT_BG(),
+                    |ui, o| {
+                        let p = ui.painter().clone();
+                        // i18n: Options → Sites Logins → Hugging Face mirror: label before the list of mirrors
+                        winui::text_in_window(
+                            ui,
+                            &p,
+                            o.x + 14.0,
+                            o.y + 22.0,
+                            crate::i18n::t("Download Hugging Face files through:"),
+                            LIGHT_TEXT(),
+                        );
+                        if let Some(i) = winui::combo_light(
+                            ui,
+                            r(o, 14.0, 28.0, 402.0, 21.0),
+                            &choices,
+                            mode as usize,
+                            true,
+                            "opt-hf-mirror-mode",
+                        ) {
+                            mode = i as u8;
+                        }
+                        winui::paragraph_until(
+                            &p,
+                            o.x + 14.0,
+                            o.y + 62.0,
+                            // i18n: Options → Sites Logins → Hugging Face mirror: what a mirror does and what it never gets
+                            crate::i18n::t(
+                                "Parts of a file come from the mirror beside Hugging Face's own address. A mirror is used only once it is shown to serve the same bytes, and it gets no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts.",
+                            ),
+                            LIGHT_TEXT(),
+                            o.x + 406.0,
+                            o.y + 146.0,
+                            13.0,
+                        );
+                        ok_cancel(ui, o, 14.0, 152.0, true)
+                    },
+                );
+                match out {
+                    Outcome::Open => self.sub = Some(Sub::HfMirror),
+                    Outcome::Done(()) => self.s.hf_mirror = mode,
+                    Outcome::Closed => {}
                 }
             }
             Sub::Certs(mut list) => {

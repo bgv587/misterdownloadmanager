@@ -10,6 +10,7 @@ pub mod download;
 pub mod fault;
 pub mod folder;
 pub mod ftp;
+pub mod hfmirror;
 pub mod hosts;
 pub mod hub;
 // Public for the fuzz targets (fuzz/): `links` and `declared_videos` without a network.

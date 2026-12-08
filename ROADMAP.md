@@ -1168,6 +1168,10 @@ Everything below ships together, in version 0.6.0, the next release.
   and folder, unticked, downloaded as one group with the folders kept, each checked against the
   SHA-256 the site publishes; gated models with the Hugging Face token saved in Sites Logins
   ([#1772](https://github.com/anefzaoui/misterdownloadmanager/issues/1772))
+- ✅ Hugging Face files through a mirror in China: Options → Sites Logins → Hugging Face mirror
+  picks every mirror that serves the same file (`hf-mirror.net`, `hf-mirror.com`,
+  `aifasthub.com`), one of them, or Hugging Face's own servers only; the mirror's parts join
+  the file's own address once its size and bytes match, and it gets no cookie, login or token
 - ✅ Site rules: a User-Agent, extra request headers, a number of connections and "connect the
   way a browser does" from the first request, for every download from a site pattern
   (`*.example.com`, the first rule that names a site and sets a setting giving it, as for the

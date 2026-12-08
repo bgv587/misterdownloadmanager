@@ -6133,6 +6133,15 @@ impl App {
             let limit = self.settings.connection_limit();
             crate::requestedit::apply_own(&own, &mut headers, &mut opts, limit);
         }
+        // Hugging Face in China: its files come through a mirror too (Options → Sites Logins →
+        // Hugging Face mirror), as parts beside its own address, once the mirror is shown to
+        // serve the same bytes (crates/engine/src/mirrors.rs). The download's own mirrors stay,
+        // and a mirror gets none of its login, cookie or token.
+        for mirror in mdm_engine::hfmirror::mirrors(&url, self.settings.hf_mirror) {
+            if mirror != url && !opts.mirrors.contains(&mirror) {
+                opts.mirrors.push(mirror);
+            }
+        }
         // Download File Info's open answer for it, if it has one (#28); used once.
         let kept = self.kept_answers.remove(&id);
         // The file's own remembered limit, else the Speed Limiter's.

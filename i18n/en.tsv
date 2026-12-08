@@ -743,6 +743,9 @@
 #. text in a dialog box
 #. the Hang up modem when done window, under "Waiting for 2 downloads to finish.": after they finish, the dial-up connection is ended
 	After that, the dial-up connection will be ended.	After that, the dial-up connection will be ended.
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: aifasthub.com
+	aifasthub.com	aifasthub.com
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Aland Islands	Aland Islands
@@ -1037,6 +1040,9 @@
 #. text in remote.rs
 #. remote control page (on a phone): category choice: the category follows the file's type
 	Automatic (by file type)	Automatic (by file type)
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: every mirror that serves the same file, the default
+	Automatic (every mirror that serves the same file)	Automatic (every mirror that serves the same file)
 #. text in settingsnames.rs
 #. Import settings: the site's automatic captions rather than the uploader's subtitles
 	Automatic captions	Automatic captions
@@ -1274,7 +1280,6 @@
 #. Options → DNS over TLS: label before the name the server's certificate shows
 	Certificate name:	Certificate name:
 #. text in the Options window
-#. Options → Sites Logins: button: opens the list of allowed HTTPS site certificates
 #. the trailing ... means it is still going on: keep it
 	Certificates...	Certificates...
 #. text in phonebrowser.rs
@@ -1853,6 +1858,9 @@
 #. text in batchphone.rs
 #. the phone's Batch download: how many digits each number has, zeros in front (001 has 3)
 	Digits (001 has 3)	Digits (001 has 3)
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: Hugging Face's own servers only
+	Direct (huggingface.co)	Direct (huggingface.co)
 #. text in netcheck.rs
 #. the network notice's steps (#2545) when a VPN may be in the way; split tunneling = a VPN's setting for which programs go through it
 	Disconnect the VPN once and try again. If MDM connects then, let MDM through in the VPN's settings (its split tunneling or allowed apps).	Disconnect the VPN once and try again. If MDM connects then, let MDM through in the VPN's settings (its split tunneling or allowed apps).
@@ -1967,6 +1975,11 @@
 	Download file	Download file
 #. window title in a dialog box
 	Download File Info	Download File Info
+#. text in the Options window
+#. Options → Sites Logins: the Hugging Face mirror... button's tip: files of the model site huggingface.co can also come through a mirror in China
+	Download Hugging Face files through a mirror in China	Download Hugging Face files through a mirror in China
+#. text in the Options window
+	Download Hugging Face files through:	Download Hugging Face files through:
 #. text in phonebrowser.rs
 #. the phone's browser: an image's long-press sheet: download it with MDM
 	Download image	Download image
@@ -2839,6 +2852,12 @@
 #. button in Download video: where MDM takes yt-dlp and ffmpeg from
 #. the trailing ... means it opens a window: keep it
 	Helpers...	Helpers...
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: hf-mirror.com
+	hf-mirror.com	hf-mirror.com
+#. text in the Options window; text in settingsnames.rs
+#. Options → Sites Logins → Hugging Face mirror: hf-mirror.net, which serves large files itself
+	hf-mirror.net (large files stay on the mirror)	hf-mirror.net (large files stay on the mirror)
 #. text in the queues
 #. what the computer does when the queue is done (verb: hibernate it)
 	Hibernate	Hibernate
@@ -2915,6 +2934,13 @@
 	http	http
 #. checkbox in the Options window
 	https	https
+#. window title in the Options window; text in settingsnames.rs
+#. window title: Options → Sites Logins → Hugging Face mirror...
+#. Import settings: Options → Sites Logins → Hugging Face mirror: how files of huggingface.co are fetched
+	Hugging Face mirror	Hugging Face mirror
+#. text in the Options window
+#. the trailing ... means it is still going on: keep it
+	Hugging Face mirror...	Hugging Face mirror...
 #. text in countries.rs
 #. a country's name (where a download's server is)
 	Hungary	Hungary
@@ -4796,6 +4822,9 @@
 #. text in filematch.rs
 #. tooltip of the search box over a torrent's files; keep the examples (*.srt, *.mkv *.mp4, Season 1/*.srt, !*sample*, /e0[1-5]/) exactly as they are
 	Part of a name or folder; patterns: *.srt, *.mkv *.mp4 (any of them), Season 1/*.srt (in that folder); !*sample* leaves out; /e0[1-5]/ is a regular expression.	Part of a name or folder; patterns: *.srt, *.mkv *.mp4 (any of them), Season 1/*.srt (in that folder); !*sample* leaves out; /e0[1-5]/ is a regular expression.
+#. text in the Options window
+#. Options → Sites Logins → Hugging Face mirror: what a mirror does and what it never gets
+	Parts of a file come from the mirror beside Hugging Face's own address. A mirror is used only once it is shown to serve the same bytes, and it gets no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts.	Parts of a file come from the mirror beside Hugging Face's own address. A mirror is used only once it is shown to serve the same bytes, and it gets no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts.
 #. text in the Batch download window; text in batchphone.rs; text in a dialog box; label in the Options window; text in the Options window; text in phonedl.rs; text in phoneoptions.rs; text in a download's Properties window
 	Password	Password
 #. text in the Link grabber window; text in the Options window; text in phoneoptions.rs; text in requestedit.rs
@@ -5863,7 +5892,7 @@
 #. text in helpers.rs
 	Sites send their best quality as separate video and audio. ffmpeg puts them together into one file that plays anywhere.	Sites send their best quality as separate video and audio. ffmpeg puts them together into one file that plays anywhere.
 #. text in the Options window
-#. Options → Sites Logins: beside the Certificates... button
+#. Options → Sites Logins: the Certificates... button's tip
 	Sites whose certificate you chose to trust	Sites whose certificate you chose to trust
 #. text in the Options window
 #. Allowed certificates window: explanation
