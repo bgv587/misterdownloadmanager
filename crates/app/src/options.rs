@@ -6426,6 +6426,7 @@ impl OptionsDialog {
                             mode = i as u8;
                         }
                         winui::paragraph_until(
+                            ui,
                             &p,
                             o.x + 14.0,
                             o.y + 62.0,
