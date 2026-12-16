@@ -11319,7 +11319,6 @@ msgstr "Seolann suíomhanna a gcáilíocht is fearr mar fhíseán agus fuaime ar
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Suímh ar roghnaigh tú muinín a bheith agat as a dteastais"
 

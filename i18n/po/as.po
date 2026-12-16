@@ -11064,7 +11064,6 @@ msgstr "ছাইটসমূহে সৰ্বোত্তম মান পৃ
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "যিবোৰ ছাইটৰ চাৰ্টিফিকেট আপুনি বিশ্বাস কৰিবলৈ বাছি লৈছে"
 

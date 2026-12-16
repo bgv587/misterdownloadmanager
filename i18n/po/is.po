@@ -11064,7 +11064,6 @@ msgstr "Síður senda bestu gæði sín sem aðskilið myndband og hljóð. ffmp
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Síður sem þú valdir að treysta skírteini fyrir"
 

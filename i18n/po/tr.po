@@ -11064,7 +11064,6 @@ msgstr "Siteler en iyi kaliteyi ayrı video ve ses olarak gönderir. ffmpeg bunl
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Sertifikasına güvendiğiniz siteler"
 

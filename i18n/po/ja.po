@@ -10979,7 +10979,6 @@ msgstr "サイトは最高品質の映像と音声を個別に送信します。
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "証明書を信頼することを選択したサイト"
 

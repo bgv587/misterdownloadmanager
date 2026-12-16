@@ -11149,7 +11149,6 @@ msgstr "Site-urile trimit conținutul la cea mai bună calitate ca fluxuri video
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Site-uri al căror certificat ați ales să-l considerați de încredere"
 

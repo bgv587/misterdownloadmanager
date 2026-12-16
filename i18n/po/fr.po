@@ -11064,7 +11064,6 @@ msgstr "Les sites envoient leur meilleure qualité sous forme de vidéo et d’a
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Sites dont vous avez choisi de faire confiance au certificat"
 

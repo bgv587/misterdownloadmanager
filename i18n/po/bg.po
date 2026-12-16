@@ -11064,7 +11064,6 @@ msgstr "Сайтовете изпращат най-доброто си каче�
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Сайтове, чийто сертификат сте избрали да приемете"
 

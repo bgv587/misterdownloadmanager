@@ -1,0 +1,68 @@
+name: sync-upstream
+
+# Keep this fork in step with anefzaoui/misterdownloadmanager: fork's main is fast-forwarded to
+# upstream's, upstream's main is merged into hf-mirror (our side wins a conflict), and a new exe
+# is built and published by build-exe.yml.
+on:
+  schedule:
+    # Every day at 03:23 UTC (11:23 China time).
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  UPSTREAM: anefzaoui/misterdownloadmanager
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: hf-mirror
+          fetch-depth: 0
+
+      - name: Sync with upstream
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM}.git"
+          git fetch upstream main:refs/remotes/upstream/main
+          git fetch origin main:refs/remotes/origin/main
+
+          # Fork's main is a plain copy of upstream's main.
+          git push origin "refs/remotes/upstream/main:refs/heads/main" --force
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "hf-mirror is already up to date with upstream"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Merge; on a conflict keep this fork's side (the Hugging Face feature). The changelog is
+          # upstream's again and the catalogs are regenerated from the merged code below.
+          git merge --no-edit -X ours upstream/main
+          git checkout upstream/main -- CHANGELOG.md
+
+          python3 -m pip install --quiet --break-system-packages babel || true
+          python3 tools/i18n/extract.py
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync upstream $(git rev-parse --short upstream/main)"
+          fi
+
+          git push origin HEAD:hf-mirror
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Rebuild the exe and release
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-exe.yml --repo "$GITHUB_REPOSITORY" --ref hf-mirror

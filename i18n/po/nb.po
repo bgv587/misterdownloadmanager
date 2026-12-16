@@ -11064,7 +11064,6 @@ msgstr "Nettsteder sender video og lyd separat i beste kvalitet. ffmpeg setter d
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Nettsteder hvis sertifikat du valgte å klarere"
 

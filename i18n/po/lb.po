@@ -11064,7 +11064,6 @@ msgstr "Siten schécken hir bescht Qualitéit als separat Video an Audio. ffmpeg
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Säiten, deenen hiren Zertifikater Dir vertraut hutt"
 

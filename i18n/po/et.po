@@ -11064,7 +11064,6 @@ msgstr "Saidid saadavad oma parima kvaliteedi eraldi video ja helina. ffmpeg pan
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Saidid, mille sertifikaati olete usaldanud"
 

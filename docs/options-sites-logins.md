@@ -45,6 +45,10 @@ A video from a browser's private window never reads them, a kept one after a res
 
 Most of what MDM chooses still wins: the folder and file name, the quality, the proxy and network adapter set in Options. MDM also keeps yt-dlp's own downloader for HTTP, FTP and HLS (one the file names, aria2c, reports no progress), leaves out a download archive, forced overwrites and marking videos as watched (which would mark every video only looked up), keeps part files (with `--no-part` the engine's streams would be downloaded again into a doubled file), and keeps the usual fix-ups. Options there that skip or filter videos (`--match-filters`, `--max-filesize`, a strict `-f`) apply too, and can make a video say it can't be downloaded. A proxy with a user name set in Options gives way to a `--proxy` in the file.
 
+## Download Hugging Face files through a mirror {#hugging-face-mirror}
+
+**Hugging Face mirror...** decides how files of `huggingface.co` and `hf.co` are fetched. **Automatic** (the default) offers every mirror that serves the same file; `hf-mirror.net`, `hf-mirror.com` and `aifasthub.com` offer that one; **Direct** keeps Hugging Face's own servers only. A mirror's parts come beside the file's own address, and count only once they are shown to be the same file (`hf-mirror.net` serves large files itself, without pointing back at `huggingface.co`). The mirror gets no login, cookie or Hugging Face token: a gated repository needs **Direct**. A mirror sees which files you download. The choice takes effect the next time a download starts.
+
 ## Sites whose certificate I trust {#certificates}
 
 **Certificates...** opens **Allowed certificates**: the sites whose security certificate you chose to trust, each pinned to that certificate's SHA-256 fingerprint. The list shows the **Site**, the **Reason** it isn't trusted otherwise (**Expired**, **Not yet valid**, **Not trusted**, **Wrong name**) and the **Certificate (SHA-256)**. **Remove** takes the selected one off; that site's next download warns again.

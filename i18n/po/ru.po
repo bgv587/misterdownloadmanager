@@ -11142,7 +11142,6 @@ msgstr "Сайты отправляют видео и аудио наилучш�
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Сайты, сертификаты которых вы решили доверять"
 

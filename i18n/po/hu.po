@@ -11064,7 +11064,6 @@ msgstr "A webhelyek a legjobb minőséget külön videóként és hangként kül
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Webhelyek, amelyek tanúsítványát megbízhatónak jelölte"
 

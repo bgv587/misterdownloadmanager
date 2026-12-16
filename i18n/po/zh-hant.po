@@ -10979,7 +10979,6 @@ msgstr "網站會將最佳品質的影片和音訊分開傳送。ffmpeg 會將�
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "您選擇信任其憑證的網站"
 

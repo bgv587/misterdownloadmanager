@@ -11149,7 +11149,6 @@ msgstr "Сајтови шаљу свој најбољи квалитет као 
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Сајтови са сертификатима којима сте изабрали да верујете"
 

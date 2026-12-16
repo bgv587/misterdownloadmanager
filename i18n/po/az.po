@@ -11064,7 +11064,6 @@ msgstr "Saytlar ən yaxşı keyfiyyəti ayrı video və audio kimi göndərir. f
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Sertifikatına etibar etməyi seçdiyiniz saytlar"
 

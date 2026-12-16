@@ -10979,7 +10979,6 @@ msgstr "Tapak menghantar kualiti terbaik mereka sebagai video dan audio berasing
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Tapak yang sijilnya anda pilih untuk dipercayai"
 

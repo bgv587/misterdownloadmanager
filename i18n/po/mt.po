@@ -11319,7 +11319,6 @@ msgstr "Is-siti jibagħtu l-aqwa kwalità tagħhom bħala vidjo u awdjo separati
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Siti li ċ-ċertifikat tagħhom għażilt li tafda"
 

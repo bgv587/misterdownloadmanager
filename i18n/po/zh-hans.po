@@ -10979,7 +10979,6 @@ msgstr "网站以独立的视频和音频发送最高画质。ffmpeg 将它们�
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "您选择信任其证书的站点"
 

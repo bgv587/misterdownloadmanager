@@ -10979,7 +10979,6 @@ msgstr "เว็บไซต์ส่งคุณภาพที่ดีที
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "ไซต์ที่คุณเลือกเชื่อถือใบรับรอง"
 

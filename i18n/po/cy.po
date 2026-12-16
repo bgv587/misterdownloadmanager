@@ -11404,7 +11404,6 @@ msgstr "Mae gwefannau'n anfon eu hansawdd gorau fel fideo a sain ar wahân. Mae 
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Gwefannau y dewisoch ymddiried yn eu tystysgrifau"
 

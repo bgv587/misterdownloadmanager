@@ -11064,7 +11064,6 @@ msgstr "ସାଇଟ୍‌ଗୁଡ଼ିକ ସେମାନଙ୍କର ସର�
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "ଯେଉଁ ସାଇଟ୍‌ଗୁଡ଼ିକର ସାର୍ଟିଫିକେଟ୍ ଆପଣ ବିଶ୍ୱାସ କରିବାକୁ ବାଛିଛନ୍ତି"
 

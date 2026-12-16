@@ -11064,7 +11064,6 @@ msgstr "Ipinapadala ng mga site ang kanilang pinakamahusay na kalidad bilang hiw
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Mga site na pinili mong pagkatiwalaan ang certificate"
 

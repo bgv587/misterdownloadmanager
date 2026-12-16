@@ -11064,7 +11064,6 @@ msgstr "Nettstadar sender video og lyd kvar for seg i den beste kvaliteten. ffmp
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Nettstader der du valde å stole på sertifikatet"
 

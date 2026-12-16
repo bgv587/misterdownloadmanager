@@ -10979,7 +10979,6 @@ msgstr "Webkunaqa aswan allin k'umuykachayta sapanchasqa videota hinaspa audiota
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Sitio khipunta iñiyta akllarqanki"
 

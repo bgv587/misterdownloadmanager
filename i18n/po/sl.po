@@ -11234,7 +11234,6 @@ msgstr "Spletna mesta pošiljajo svojo najboljšo kakovost kot ločen video in z
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Spletna mesta, katerih potrdilu ste zaupali"
 

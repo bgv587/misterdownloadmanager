@@ -10972,7 +10972,6 @@ msgstr "Các trang web gửi chất lượng tốt nhất của chúng dưới d
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Các trang web mà bạn đã chọn tin cậy chứng chỉ"
 

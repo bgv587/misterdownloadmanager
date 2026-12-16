@@ -10979,7 +10979,6 @@ msgstr "Situs mengirimkan kualitas terbaiknya sebagai video dan audio terpisah. 
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Situs yang sertifikatnya Anda pilih untuk dipercaya"
 

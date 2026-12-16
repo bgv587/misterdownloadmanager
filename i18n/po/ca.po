@@ -11064,7 +11064,6 @@ msgstr "Els llocs web envien el vídeo i l’àudio per separat amb la qualitat 
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Llocs el certificat dels quals has triat que siguin de confiança"
 

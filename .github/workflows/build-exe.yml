@@ -1,7 +1,7 @@
 name: build-exe
 
-# A Windows program of the Hugging Face mirror branch, for trying it: no installer, no signing.
-# The release workflow builds every platform's downloads; this one only builds the app.
+# Windows program of the Hugging Face mirror branch, and the rolling "latest" release of this
+# fork. The release workflow builds every platform's downloads; this one only builds the app.
 on:
   workflow_dispatch:
   push:
@@ -11,10 +11,11 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "i18n/*.tsv"
+      - "tools/release/version.py"
       - ".github/workflows/build-exe.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,11 +23,11 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          persist-credentials: false
+          fetch-depth: 0
 
       - name: Toolchain
         run: |
@@ -49,8 +50,57 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: cargo build --release -p mdm-app --no-default-features
 
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "target\release\misterdownloadmanager.exe" -ArgumentList "--self-check" -NoNewWindow -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "self-check failed with exit code $($p.ExitCode)" }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mdm-hf-mirror-windows-x64
           path: target/release/misterdownloadmanager.exe
           if-no-files-found: error
+
+      - name: Publish latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (python tools/release/version.py get).Trim()
+          $tag = "hf-mirror-latest"
+          $assetName = "MDM-hf-mirror-win64.exe"
+          $exe = "target/release/misterdownloadmanager.exe"
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $commit = (git rev-parse --short HEAD)
+          $title = "$version - Hugging Face mirror (Windows x64)"
+          $notes = @"
+          Fork of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager), rebuilt from upstream with the Hugging Face mirror changes.
+
+          **Version:** $version (commit $commit)
+          **Download:** ``$assetName`` (Windows x64, portable, unsigned: More info -> Run anyway).
+          **SHA-256:** ``$sha``
+
+          **Hugging Face mirror**
+          - Options -> Sites Logins -> Hugging Face mirror...: Automatic (every mirror that serves the same file, the default), hf-mirror.net, hf-mirror.com, aifasthub.com, or Direct.
+          - Files of huggingface.co / hf.co take parts from the mirror beside the site's own address; a mirror is used only once its size and sample bytes match, and it gets no cookie, login or Hugging Face token (gated repositories need Direct).
+          - The choice takes effect the next time a download starts.
+
+          Built with ``cargo build --release -p mdm-app --no-default-features`` (the browser-like connection is left out). Not signed; GPL-3.0-or-later as upstream.
+          "@
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe "dist\$assetName" -Force
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f $tag
+          git push -f origin "refs/tags/$tag"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file notes.md --latest
+            gh release delete-asset $tag $assetName --repo $env:GITHUB_REPOSITORY -y 2>$null
+            gh release upload $tag "dist\$assetName" --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $tag "dist\$assetName" --repo $env:GITHUB_REPOSITORY --title $title --notes-file notes.md --latest
+          }

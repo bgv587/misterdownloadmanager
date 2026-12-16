@@ -11064,7 +11064,6 @@ msgstr "Sites sturen hun beste kwaliteit als aparte video en audio. ffmpeg voegt
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "Sites waarvan u het certificaat hebt vertrouwd"
 

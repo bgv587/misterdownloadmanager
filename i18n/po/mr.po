@@ -11064,7 +11064,6 @@ msgstr "साइट्स त्यांची सर्वोत्तम ग
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "ज्या साइट्सच्या प्रमाणपत्रांवर तुम्ही विश्वास ठेवण्याचे निवडले आहे"
 

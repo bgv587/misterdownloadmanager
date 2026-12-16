@@ -11064,7 +11064,6 @@ msgstr "സൈറ്റുകൾ അവയുടെ മികച്ച ഗുണ
 
 #. text in the Options window
 #. Options → Sites Logins: the Certificates... button's tip
-#, fuzzy
 msgid "Sites whose certificate you chose to trust"
 msgstr "നിങ്ങൾ വിശ്വസിക്കാൻ തിരഞ്ഞെടുത്ത സൈറ്റുകളുടെ സർട്ടിഫിക്കറ്റുകൾ"
 
