@@ -115,17 +115,21 @@ RULES = [
     Rule(".clusterfuzzlite/**", flags=("fuzz",), why="the fuzzing build"),
     # The built-in User-Agent list a video look-up tries (#2559).
     Rule("data/user-agents.json", crates=("mdm-tools",), why="include_str! in agents.rs"),
-    # mdm-tools' tests read the FFmpeg build list.
+    # mdm-tools reads the FFmpeg build list: the build its Windows installer brings (#2350), and its tests.
     Rule("tools/release/ffmpeg-builds.txt", crates=("mdm-tools",), why="include_str! in ffmpeg.rs and mesa.rs"),
     # The version's truth table: mdm-version's tests and the extension's (displayVersion) read it.
     Rule("tools/release/version-cases.json", crates=("mdm-version",), flags=("extension",),
          why="include_str! in mdm-version's tests; tools/extension/test.mjs"),
+    # The changelog's fragments (changes/): the Play release notes read them as changelog.py
+    # does, both tested against the same cases (tools/android/release-meta.test.mjs).
+    Rule("tools/release/changelog.py", flags=("android",), why="release-meta.mjs reads changes/ the same way"),
+    Rule("tools/release/changelog-cases.json", flags=("android",), why="release-meta.test.mjs reads it"),
     # Installers: their scripts name the files the updater looks for (mdm-tools' update.rs
     # reads them; the app's lib.rs reads Linux's); the rest is Windows' and macOS'.
     Rule("tools/installer/build-linux.sh", crates=("mdm-app", "mdm-tools"),
          why="include_str! in the app's lib.rs and mdm-tools' update.rs"),
-    Rule("tools/installer/build.ps1", crates=("mdm-tools",), why="include_str! in update.rs"),
-    Rule("tools/installer/mdm.iss", crates=("mdm-tools",), why="include_str! in update.rs"),
+    Rule("tools/installer/build.ps1", crates=("mdm-tools",), why="include_str! in update.rs and ffmpeg.rs"),
+    Rule("tools/installer/mdm.iss", crates=("mdm-tools",), why="include_str! in update.rs and ffmpeg.rs"),
     Rule("tools/installer/build-macos.sh", crates=("mdm-app",), flags=("macos",), why="the macOS build"),
     Rule("tools/installer/**", crates=("mdm-app",), flags=("windows",), why="the Windows installer",
          unless=("tools/installer/build-linux.sh", "tools/installer/build-macos.sh")),
@@ -146,7 +150,9 @@ RULES = [
     # The browser extension and its tools.
     Rule("extension/**", flags=("extension",), why="the browser extension"),
     Rule("extension/manifest.json", crates=("mdm-app",),
-         why="include_str! in extension.rs' tests (the Windows 7 offer follows its minimum)"),
+         why="include_str! in extension.rs' tests (the Windows 7 offer needs its minimum)"),
+    Rule("extension/manifest.firefox.json", crates=("mdm-app",),
+         why="include_str! in extension.rs' tests (the Windows 7 offer needs its minimum)"),
     Rule("tools/extension/**", flags=("extension",), why="the extension's tools"),
     Rule("crates/ipc/src/extension.rs", flags=("extension",), why="tools/extension/check-pack.mjs reads it"),
     # CodeQL's own configuration: every language.
@@ -195,10 +201,29 @@ INERT = [
     "art/**",
     ".well-known/**",
     ".claude/**",
+    # Rules files AI coding agents read (tools/dev/ai_rules.py writes them): read by no build.
+    ".aider.conf.yml",
+    ".augment-guidelines",
+    ".clinerules",
+    ".cursorrules",
+    ".windsurfrules",
+    ".rules",
+    ".amazonq/**",
+    ".continue/**",
+    ".cursor/**",
+    ".grok/**",
+    ".junie/**",
+    ".kiro/**",
+    ".openhands/**",
+    ".roo/**",
+    ".trae/**",
+    ".windsurf/**",
     ".impeccable/**",
     ".github/FUNDING.yml",
     ".github/dependabot.yml",
     ".github/ISSUE_TEMPLATE/**",
+    # SignPath's artifact configuration: read by SignPath for release.yml's signing requests only.
+    ".signpath/**",
     ".gitignore",
     ".dockerignore",
     # The docs' spelling words: read by the Docs workflow (docs.yml) only.
@@ -223,8 +248,14 @@ INERT = [
     # The crash relay (a Cloudflare Worker): tested by its own workflow, crash-relay.yml, on every
     # pull request that touches it; read by no crate.
     "services/crash-relay/**",
+    # The comment guard (hides "paste this" lures in issues and discussions): tested by its own
+    # workflow, comment-guard.yml, on every pull request that touches it; read by no crate.
+    "tools/comment-guard/**",
     "tools/demo-cli.ps1",
     "tools/ui-click.ps1",
+    # The Linux desktop entry and AppStream metadata for a Flatpak: installed by its manifest,
+    # read by no crate.
+    "data/linux/**",
 ]
 
 # Lines of a diff that change a help link: help.rs' test reads every crate's and the extension's
@@ -240,9 +271,12 @@ JS_EXT = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".vue"}
 CODEQL_LANGUAGES = ["rust", "javascript-typescript", "actions"]
 CRATE_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
+# Linux x64 on a named Ubuntu, not ubuntu-latest: the programs it builds need its glibc or a
+# newer one, and a pull request's are tried in the 24.04 test machines (ci.yml's artifact).
+LINUX = "ubuntu-24.04"
 PR_LEGS = [
     {"os": "windows-latest"},
-    {"os": "ubuntu-latest"},
+    {"os": LINUX},
     {"os": "macos-latest", "experimental": True},
 ]
 EXTRA_LEGS = [
@@ -459,7 +493,7 @@ class Decision:
     def legs(self) -> list[dict]:
         if self.mode == "full":
             return PR_LEGS + ([] if self.event in SCOPED_EVENTS else EXTRA_LEGS)
-        legs = [{"os": "ubuntu-latest"}]
+        legs = [{"os": LINUX}]
         if "windows" in self.flags:
             legs.insert(0, {"os": "windows-latest"})
         if "macos" in self.flags:

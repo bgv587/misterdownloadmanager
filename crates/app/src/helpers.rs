@@ -163,8 +163,8 @@ impl RuntimeProbe {
 /// Whether MDM downloads a copy of its own of `t` on this system and processor: yt-dlp almost
 /// everywhere (in Windows 7's build, where yt-dlp's own Windows builds no longer start, the
 /// maintainer's builds for Windows 7 that MDM's signed list names, mdm_tools' `win7`), gallery-dl
-/// not on macOS nor Linux on ARM, ffmpeg on Windows only (MDM's own build, #2316, for x64, ARM64
-/// and 32-bit), Node.js where nodejs.org has a build (not Windows 7, whose yt-dlp comes with
+/// not on macOS nor Linux on ARM, ffmpeg (MDM's own build, #2316, for x64, ARM64 and 32-bit
+/// Windows, and for Linux and macOS on x64 and ARM64, #2737; not in a Flatpak), Node.js where nodejs.org has a build (not Windows 7, whose yt-dlp comes with
 /// QuickJS). Where it doesn't, the person's own program (Helpers' "Use another program") or the
 /// system's is used (docs/windows-7.md).
 fn has_own(t: Tool) -> bool {
@@ -177,18 +177,17 @@ fn has_own(t: Tool) -> bool {
 }
 
 /// Whether to offer the helpers at this start: never asked, and one of them is missing that MDM
-/// can install here ([`has_own`]: ffmpeg only on Windows, where the system has none).
-pub fn worth_asking() -> bool {
+/// can install here ([`has_own`]: ffmpeg wherever MDM has its own build, the system's counting
+/// as there).
+/// What is there comes from the shared status (`status`, read beside the window).
+pub fn worth_asking(status: &crate::helperstatus::Status) -> bool {
     // Android: ffmpeg, Python and QuickJS come in the app (mdm-tools' android.rs), and yt-dlp is
     // offered the first time a video is downloaded: nothing to ask at the first start.
-    if cfg!(target_os = "android") {
+    if cfg!(target_os = "android") || status.dir.is_none() {
         return false;
     }
-    let Some(dir) = mdm_tools::tools_dir() else {
-        return false;
-    };
-    (has_own(Tool::YtDlp) && mdm_tools::installed(&dir).is_none())
-        || (has_own(Tool::Ffmpeg) && mdm_tools::ffmpeg::installed(&dir).is_none())
+    (has_own(Tool::YtDlp) && status.found.ytdlp.is_none())
+        || (has_own(Tool::Ffmpeg) && status.found.ffmpeg.is_none())
 }
 
 /// The first row of the page's rows: where they start under the window's banner and steps.
@@ -421,7 +420,7 @@ impl Offer {
         let mut pressed = None;
         let mut y = ROWS_TOP;
         for (k, t) in rows.iter().copied().enumerate() {
-            let (icon, name, what) = row_text(t, self.dir.as_deref());
+            let (icon, name, what) = row_text(t, self.have.ffmpeg);
             let update_here = update_row && t == Tool::YtDlp && !self.installing(t);
             let (what, what_color) = if update_here {
                 let color = if crate::winupdate::failed() {
@@ -692,7 +691,7 @@ fn install_label(t: Tool) -> &'static str {
 
 /// A helper row's icon, name (translated where shown) and what it does, in the interface
 /// language.
-fn row_text(t: Tool, dir: Option<&std::path::Path>) -> (Icon, &'static str, String) {
+fn row_text(t: Tool, ffmpeg_here: bool) -> (Icon, &'static str, String) {
     match t {
         Tool::YtDlp => (
             Icon::HelperVideo,
@@ -704,12 +703,14 @@ fn row_text(t: Tool, dir: Option<&std::path::Path>) -> (Icon, &'static str, Stri
             .to_owned(),
         ),
         Tool::Ffmpeg => {
-            let ffmpeg_here = dir.and_then(mdm_tools::ffmpeg::installed).is_some();
+            // Whether ffmpeg is there was read with the rest, beside the window (#2728).
             (
                 Icon::HelperMerge,
                 // i18n: helper name and what it does (ffmpeg is a program's name)
                 "ffmpeg: joins picture and sound",
-                if cfg!(windows) || ffmpeg_here {
+                // MDM's own on Windows, Linux and macOS (#2737); a Flatpak's comes with its
+                // runtime, and a processor MDM has no build for takes the system's.
+                if cfg!(windows) || ffmpeg_here || mdm_tools::ffmpeg::available() {
                     crate::i18n::t(
                         "Sites send their best quality as separate video and audio. ffmpeg puts them together into one file that plays anywhere.",
                     )
@@ -783,6 +784,8 @@ pub struct Programs {
     dir: Option<std::path::PathBuf>,
     /// The helpers as found (read again after each change, not every frame: it reads files).
     found: [Option<mdm_tools::Installed>; 3],
+    /// The program the person chose for each row (read with `found`).
+    chosen: [Option<mdm_tools::Installed>; 3],
     /// The JavaScript runtime yt-dlp uses (`jsruntime::current`), read with `found`: at once when
     /// that runs nothing (`current_now`), else from `probe`, off the window's thread.
     runtime: Option<mdm_tools::jsruntime::Runtime>,
@@ -820,6 +823,8 @@ mod phonepage;
 /// What the Helpers window reads from the disk ([`Programs::look`]).
 struct ProgramsRead {
     found: [Option<mdm_tools::Installed>; 3],
+    /// The program the person chose for each row, if any (chosen::chosen).
+    chosen: [Option<mdm_tools::Installed>; 3],
     /// The runtime, when it could be told without running anything (`jsruntime::current_now`).
     runtime: Option<Option<mdm_tools::jsruntime::Runtime>>,
     own: [Own; 4],
@@ -859,6 +864,7 @@ impl ProgramsRead {
         }
         ProgramsRead {
             found,
+            chosen: HELPERS.map(|h| mdm_tools::chosen::chosen(dir, h)),
             runtime,
             own,
             updates,
@@ -1007,6 +1013,7 @@ impl Programs {
         let mut p = Programs {
             dir,
             found: [None, None, None],
+            chosen: [None, None, None],
             runtime: None,
             own: Default::default(),
             updates: Default::default(),
@@ -1062,6 +1069,7 @@ impl Programs {
     /// What was read ([`ProgramsRead`]), in use.
     fn take(&mut self, read: ProgramsRead) {
         self.found = read.found;
+        self.chosen = read.chosen;
         match read.runtime {
             Some(found) => {
                 self.runtime = found;
@@ -1370,10 +1378,7 @@ impl Programs {
             // Painted text a screen reader couldn't see before (#1407).
             winui::readable(ui, name_rc, ("helper-name", k), h.name());
             let found = self.found[k].as_ref();
-            let chosen = self
-                .dir
-                .as_deref()
-                .and_then(|d| mdm_tools::chosen::chosen(d, h));
+            let chosen = self.chosen[k].clone();
             // One of the person's, maybe passed over (a gallery-dl too old, #236).
             let mine = chosen.is_some();
             let too_old = chosen
@@ -2237,8 +2242,8 @@ mod tests {
     }
 
     /// #1839: the page downloads nothing by itself: made and read, every missing helper only
-    /// offers its Install button, and an empty tools folder has yt-dlp to install (ffmpeg too on
-    /// Windows, where MDM has its own).
+    /// offers its Install button, and an empty tools folder has yt-dlp to install (ffmpeg too,
+    /// where MDM has its own and the system has none).
     #[test]
     fn the_helpers_page_downloads_nothing_unasked() {
         let dir = tempfile::tempdir().unwrap();
@@ -2254,9 +2259,10 @@ mod tests {
         if !offer.have.ytdlp {
             assert_eq!(offer.installable(Tool::YtDlp), has_own(Tool::YtDlp));
         }
+        // ffmpeg: wherever MDM has its own build (Windows, Linux and macOS, #2737).
         assert_eq!(
             offer.installable(Tool::Ffmpeg),
-            cfg!(windows) && !offer.have.ffmpeg
+            has_own(Tool::Ffmpeg) && !offer.have.ffmpeg
         );
         // Nothing was written in the tools folder.
         assert_eq!(std::fs::read_dir(&tools).unwrap().count(), 0);

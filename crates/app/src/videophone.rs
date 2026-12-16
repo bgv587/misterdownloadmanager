@@ -63,7 +63,7 @@ impl VideoDialog {
         if let Some(d) = winui::picked(ctx, "video-folder") {
             self.folder = d.display().to_string();
         }
-        let (dir, ytdlp, ffmpeg) = self.tools.get_or_insert_with(tools).clone();
+        let (dir, ytdlp, ffmpeg, _) = self.tools.clone().unwrap_or_default();
         let busy = self.lookup.is_some() || self.install.is_some();
         let page_ok =
             url::Url::parse(self.page.trim()).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
@@ -634,7 +634,7 @@ impl VideoDialog {
             .cloned();
         let audio = choice.as_ref().is_some_and(mdm_tools::resolve::is_audio);
         let on = !self.subs.is_empty() && !audio && !self.part_on;
-        let items = sub_items(&self.subs, self.video.is_some());
+        let items = sub_items(&self.subs, self.video.is_some(), self.offers_all());
         let pick = if on { self.sub_pick } else { 0 };
         let shown = items
             .get(pick.min(items.len().saturating_sub(1)))

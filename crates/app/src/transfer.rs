@@ -56,9 +56,10 @@ fn read_list_within(path: &Path, limit: u64) -> ListRead {
     ListRead::Found(import(&list_text(&bytes)))
 }
 
-/// Windows text editors and Windows PowerShell can save lists in UTF-16. Only switch encodings
-/// when the file declares its byte order, after enforcing the same limit on bytes read.
-fn list_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+/// Windows text editors and Windows PowerShell can save lists in UTF-16, and Explorer a `.url`
+/// shortcut too. Only switch encodings when the file declares its byte order, after enforcing
+/// the same limit on bytes read.
+pub(crate) fn list_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     let (data, little_endian) = match bytes {
         [0xff, 0xfe, rest @ ..] => (rest, true),
         [0xfe, 0xff, rest @ ..] => (rest, false),
@@ -179,6 +180,26 @@ pub struct Imported {
     /// its "Download all links": Link grabber hides it while "Hide images located on this web
     /// page" is ticked.
     pub page_image: bool,
+    /// The server's login (user name, password), from Batch download's "Use authorization"
+    /// (#2676: its addresses added to Link grabber's list): used to look it up and to download it.
+    pub login: Option<Login>,
+}
+
+/// A server's user name and password, as a download carries it. Its `Debug` leaves both out, so
+/// no log line shows them.
+#[derive(Clone, Default, PartialEq)]
+pub struct Login(pub String, pub String);
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Login(..)")
+    }
+}
+
+impl Login {
+    pub fn pair(&self) -> (String, String) {
+        (self.0.clone(), self.1.clone())
+    }
 }
 
 /// One address per line.
@@ -475,7 +496,7 @@ pub fn magnet_hash(magnet: &str) -> Option<String> {
 
 /// What makes two found addresses one download: the same torrent for magnet links, else the
 /// same address but for a `#fragment`.
-fn same_key(address: &str) -> String {
+pub fn same_key(address: &str) -> String {
     if let Some(hash) = magnet_hash(address) {
         return format!("magnet:{hash}");
     }

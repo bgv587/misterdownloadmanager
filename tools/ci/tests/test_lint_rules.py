@@ -366,6 +366,38 @@ class SecurityWording(unittest.TestCase):
             self.assertIn("(a warning only)", out.getvalue())
 
 
+class BidiJoin(unittest.TestCase):
+    def test_fires_on_a_value_joined_to_translated_text(self):
+        for line in ('let s = format!("{}: {}", crate::i18n::t("Error"), e);',
+                     'let s = format!("{label} ({})", tc("menu", "Open"), site);',
+                     'out.push(format!("{} {name}", t("Name")));'):
+            with self.subTest(line=line):
+                got = find("bidi-join", {"crates/app/src/x.rs": line + "\n"}, {"crates/app/src/x.rs": {1}})
+                self.assertEqual([f.line for f in got], [1])
+
+    def test_quiet_on_isolated_values_fmt_and_one_placeholder(self):
+        lines = [
+            'format!("{}: {}", crate::i18n::t("Error"), crate::i18n::isolate(e))',
+            'format!("{} {}", t("Size"), crate::i18n::ltr(&size))',
+            'crate::i18n::fmt(crate::i18n::t("Free: {size}"), &[("size", &s)])',
+            'format!("{} ...", crate::i18n::t("Open"))',
+            'format!("{a}{{b}}", a = name)',
+            'format!("{}: {}", self.t(x), y)',
+        ]
+        files = {"crates/app/src/x.rs": "\n".join(lines) + "\n"}
+        self.assertEqual(find("bidi-join", files, {"crates/app/src/x.rs": set(range(1, 7))}), [])
+
+    def test_marked_tests_and_other_crates(self):
+        line = 'format!("{} {}", crate::i18n::t("Done"), n)'
+        files = {
+            "crates/app/src/a.rs": f"// bidi-join-ok: a count, no letters\n{line}\n",
+            "crates/app/src/b.rs": f"fn f() {{}}\n#[cfg(test)]\nmod tests {{\n    {line}\n}}\n",
+            "crates/engine/src/c.rs": line + "\n",
+        }
+        added = {"crates/app/src/a.rs": {2}, "crates/app/src/b.rs": {4}, "crates/engine/src/c.rs": {1}}
+        self.assertEqual(find("bidi-join", files, added), [])
+
+
 class DocLinks(unittest.TestCase):
     DOCS = {"docs/a.md": "# Proxy / Socks\n## Proxy / Socks\n### `--cli` and [more](a.md)\n"
                          "## Own {#not-running}\n<a id=\"old\"></a>\n```\n# not a heading\n```\n",
@@ -399,6 +431,29 @@ class DocLinks(unittest.TestCase):
     def test_out_of_scope_files_skipped(self):
         self.assertEqual(self.bad("[a](c.md)", "tools/x/README.md"), [])
         self.assertEqual(self.bad("[a](c.md)", "website/vendor/x.md"), [])
+
+
+class Changelog(unittest.TestCase):
+    LOG = "# Changelog\n\n## [Unreleased]\n\nA note.\n\n## [0.1.0] - 2026-01-01\n\n### Added\n\n- Old.\n"
+
+    def test_fragments_and_a_clean_unreleased_pass(self):
+        files = {"CHANGELOG.md": self.LOG, "changes/README.md": "# How to add one\n",
+                 "changes/fix-x.md": "### Fixed\n\n- **X**: fixed.\n  wrapped\n"}
+        self.assertEqual(find("changelog", files), [])
+
+    def test_fires_on_bad_fragments_and_entries_in_unreleased(self):
+        files = {"CHANGELOG.md": self.LOG.replace("A note.\n", "A note.\n\n### Fixed\n\n- Here.\n"),
+                 "changes/two.md": "### Fixed\n\n- One.\n- Two.\n",
+                 "changes/fixes.md": "### Fixes\n\n- One.\n",
+                 "changes/deep/x.md": "### Fixed\n\n- One.\n"}
+        got = [(f.path, f.line, f.what.split(";")[0]) for f in find("changelog", files)]
+        self.assertEqual(got, [
+            ("changes/deep/x.md", 0, "a file in a folder of changes/"),
+            ("changes/fixes.md", 1, "`### Fixes` isn't a section the changelog has: one of `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`, `### Security`"),
+            ("changes/two.md", 4, "a second entry"),
+            ("CHANGELOG.md", 7, "an entry written in CHANGELOG.md's [Unreleased]"),
+            ("CHANGELOG.md", 9, "an entry written in CHANGELOG.md's [Unreleased]"),
+        ])
 
 
 class Allowlist(unittest.TestCase):

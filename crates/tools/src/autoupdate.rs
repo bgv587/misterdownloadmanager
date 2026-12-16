@@ -634,11 +634,12 @@ pub fn unix_now() -> i64 {
 
 // ---- What is happening now, for the Helpers window ----------------------------------------------
 
-/// Changes to the state, the helpers' versions or the checks under way: the Helpers window reads
-/// the files again when it moves.
+/// Changes to the state, the helpers' versions, the programs chosen (`chosen`) or the checks under
+/// way: the Helpers window, and the app's status of the helpers, read the files again when it
+/// moves.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn bump() {
+pub(crate) fn bump() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -999,7 +1000,8 @@ pub async fn heal(
 /// - `HTTP Error 403` on the streams or the player API;
 /// - YouTube's `n challenge solving failed`, `Signature solving failed`, `nsig extraction failed`,
 ///   `Failed to extract any player response`, `Requested format is not available`,
-///   `No video formats found`, and `The following content is not available on this app` (what an
+///   `No video formats found`, `The page needs to be reloaded` (#2973: an outdated release with
+///   signed-in cookies), and `The following content is not available on this app` (what an
 ///   old release is told: `tests/fixtures/ytdlp-refusals/outdated-client.stderr`).
 ///
 /// gallery-dl's: `An unexpected error occurred: … report this issue` (an extractor that broke),
@@ -1030,6 +1032,8 @@ pub fn outdated(tool: Tool, message: &str) -> bool {
                 "requested format is not available",
                 "no video formats found",
                 "is older than 90 days",
+                // YouTube to an outdated release with signed-in cookies (#2973; yt-dlp 2026.03.17, 2026-12-15).
+                "the page needs to be reloaded",
                 // YouTube to a player client it no longer serves (yt-dlp 2025.06.30, 2026-11-20).
                 "not available on this app",
             ]) && !any(&[
@@ -1775,6 +1779,7 @@ mod tests {
             "yt-dlp failed: [youtube] jNQXAC9IVRw: n challenge solving failed: Some formats may be missing. Ensure you have a supported JavaScript runtime and challenge solver script distribution installed.".to_owned(),
             "yt-dlp failed: [youtube] jNQXAC9IVRw: Signature solving failed: Some formats may be missing.".to_owned(),
             "yt-dlp failed: No video formats found!".to_owned(),
+            "yt-dlp failed: [youtube] aqz-KE-bpKQ: The page needs to be reloaded.".to_owned(),
             fixture("bot-check.stderr"),
             fixture("api-403.stderr"),
             fixture("stream-403.stderr"),

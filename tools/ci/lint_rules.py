@@ -17,8 +17,9 @@ Exceptions, each with its reason:
 
 A rule of level "warning" (security-wording) is reported and never fails the run.
 
-The pull request's description (Verified / Not verified lines, ROADMAP.md, CHANGELOG.md, no
-private path: private_paths() below) is checked by tools/ci/pr_body.py; new rows of the translation catalogs that only copy the English
+The pull request's description (Verified / Not verified lines, ROADMAP.md, the changelog's
+entry in changes/, no private path: private_paths() below) is checked by
+tools/ci/pr_body.py; new rows of the translation catalogs that only copy the English
 by tools/i18n/reviewed_guard.py. Standard library only. Tests: tools/ci/tests/test_lint_rules.py.
 """
 
@@ -36,6 +37,15 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
 ROOT = Path(__file__).resolve().parents[2]
+# The changelog's reader (tools/release/changelog.py, with version.py): beside this file when the
+# PR description workflow runs the base branch's copies from its temporary folder, else in the
+# checkout's tools/release.
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "release")]
+try:
+    import changelog as mdm_changelog  # noqa: E402
+except ImportError:  # only the changelog rule needs it, and says so
+    mdm_changelog = None
+
 ALLOWLIST = "tools/ci/lint_allowlist.txt"
 # The checker and its tests quote the very patterns they look for.
 SELF = {"tools/ci/lint_rules.py", "tools/ci/tests/test_lint_rules.py",
@@ -733,6 +743,32 @@ def check_security_wording(tree: Tree) -> Iterator[Finding]:
                               f"a changelog line says \"{m.group(0)}\"", lines[n - 1])
 
 
+# ---- #24 untranslated text joined to translated text keeps its direction (diff) -----------------
+
+APP_SRC = re.compile(r"^crates/app/src/.+\.rs$")
+FORMAT_LITERAL = re.compile(r"\bformat!\(\s*\"((?:[^\"\\]|\\.)*)\"")
+TRANSLATED = re.compile(r"(?:\bi18n::|(?<![\w:.]))t[cn]?\(")
+PLACEHOLDER = re.compile(r"(?<!\{)\{[^{}]*\}")
+ISOLATED = re.compile(r"\b(?:isolate|ltr)\(")
+
+
+def check_bidi_join(tree: Tree) -> Iterator[Finding]:
+    for path, added in sorted((tree.added or {}).items()):
+        if not APP_SRC.match(path):
+            continue
+        lines = tree.lines(path)
+        start = rust_test_start(lines)
+        for n in sorted(added):
+            if n > len(lines) or (start is not None and n >= start):
+                continue
+            code = code_part(lines[n - 1])
+            m = FORMAT_LITERAL.search(code)
+            if (m and len(PLACEHOLDER.findall(m.group(1))) >= 2 and TRANSLATED.search(code)
+                    and not ISOLATED.search(code)):
+                yield Finding("bidi-join", path, n,
+                              "translated text joined to another value with format!", lines[n - 1])
+
+
 # ---- #23 links inside the docs and the website lead somewhere ----------------------------------
 
 DOC_SCOPE = re.compile(r"^(?:docs/.+\.md|website/(?!vendor/).+\.(?:md|html)|README\.md|CHANGELOG\.md)$")
@@ -866,6 +902,55 @@ def check_doc_links(tree: Tree) -> Iterator[Finding]:
                                   f"the link {target}: {dest} has no heading or id #{frag}", target)
 
 
+# ---- #24 the changelog's entries are files in changes/ ------------------------------------------
+
+FRAGMENT_WHERE = re.compile(r"^changes/[^:\s]+?:(?:(\d+):)?\s*")
+
+
+def check_changelog(tree: Tree) -> Iterator[Finding]:
+    if mdm_changelog is None:
+        yield Finding("changelog", "tools/release/changelog.py", 0,
+                      "the changelog's reader isn't there (nor beside lint_rules.py)")
+        return
+    folder = mdm_changelog.FOLDER + "/"
+    for path in tree.paths():
+        if not path.startswith(folder):
+            continue
+        name = path[len(folder):]
+        if name in mdm_changelog.NOT_FRAGMENTS:
+            continue
+        if "/" in name:
+            yield Finding("changelog", path, 0, f"a file in a folder of {folder}; fragments sit "
+                          f"directly in {folder}", name)
+            continue
+        text = tree.text(path)
+        if text is None:
+            yield Finding("changelog", path, 0, "not a UTF-8 text file", name)
+            continue
+        try:
+            mdm_changelog.parse_fragment(name, text)
+        except mdm_changelog.FragmentError as e:
+            m = FRAGMENT_WHERE.match(str(e))
+            n = int(m.group(1)) if m and m.group(1) else 0
+            what = str(e)[m.end():] if m else str(e)
+            yield Finding("changelog", path, n, what, tree.lines(path)[n - 1] if n else name)
+    text = tree.text(mdm_changelog.CHANGELOG)
+    if text is None:
+        return
+    try:
+        log = mdm_changelog.Changelog.parse(text)
+    except mdm_changelog.FragmentError as e:
+        yield Finding("changelog", mdm_changelog.CHANGELOG, 0, str(e))
+        return
+    stray = log.body_entries()
+    for n, line in stray[:3]:
+        yield Finding("changelog", mdm_changelog.CHANGELOG, n,
+                      "an entry written in CHANGELOG.md's [Unreleased]", line)
+    if len(stray) > 3:
+        yield Finding("changelog", mdm_changelog.CHANGELOG, 0,
+                      f"and {len(stray) - 3} more lines like these in [Unreleased]")
+
+
 # ---- the rules --------------------------------------------------------------------------------
 
 
@@ -923,7 +1008,16 @@ RULES = [
          "listed."),
     Rule("conflict-marker", check_conflict_marker,
          "a merge-conflict marker left in a file breaks it, silently in Markdown and catalogs.",
-         "resolve the conflict (only CHANGELOG.md and ROADMAP.md keep both sides)."),
+         "resolve the conflict (only ROADMAP.md keeps both sides; changelog entries are files "
+         "in changes/, which don't collide)."),
+    Rule("changelog", check_changelog,
+         "pull requests that all wrote at the top of CHANGELOG.md collided there; each change is "
+         "now a file of its own in changes/, which the changelog's readers put in place "
+         "(tools/release/changelog.py), so two pull requests never touch the same lines.",
+         "write the change as changes/<branch>.md: its section's heading (`### Added`, "
+         "`### Changed`, `### Fixed`...) and the one `- ` entry under it, as the changelog will "
+         "show it (`python tools/release/changelog.py new <Section>`); `changelog.py adopt` "
+         "moves entries written in CHANGELOG.md's [Unreleased] into such files."),
     Rule("translation-placeholders", check_placeholders,
          "a translation that drops, adds or renames a placeholder ({n}, {name}, $site$) shows the "
          "wrong value, or none, in that language only, where no one reviewing English sees it.",
@@ -947,6 +1041,16 @@ RULES = [
          "say what changed for users (\"links from pages are checked more strictly\"); a word "
          "used in another sense is fine, this is a reminder only.",
          diff=True, level="warning"),
+    Rule("bidi-join", check_bidi_join,
+         "in a right-to-left language, text MDM doesn't translate (a site's error, a name, an "
+         "address, a size) joined to a translated sentence takes the sentence's direction: an "
+         "English error's brackets move to its other end, a size's number to the wrong side of "
+         "its unit.",
+         "give the value a {placeholder} in the translated text and fill it with "
+         "crate::i18n::fmt, which isolates each value; or wrap it in crate::i18n::isolate (a "
+         "name, an error) or crate::i18n::ltr (a path, an address); a join of translated texts "
+         "only, or of a bare number, is marked.",
+         diff=True),
     Rule("doc-links", check_doc_links,
          "a link inside the docs or the website (another page, a heading, a picture) that leads "
          "nowhere is a dead end on GitHub and on the site.",

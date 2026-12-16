@@ -42,14 +42,29 @@ winget, AUR or any other package.
 ## Releasing X.Y.Z
 
 1. A pull request "Version X.Y.Z": `python tools/release/version.py set X.Y.Z` changes the
-   `Cargo.toml` line and `Cargo.lock`. In [CHANGELOG.md](CHANGELOG.md), `## [Unreleased]`
-   becomes `## [X.Y.Z] - YYYY-MM-DD`; [ROADMAP.md](ROADMAP.md) moves the version to done. The
-   website's "Coming with version X.Y.Z" notes go by themselves.
-2. Once it is merged and verified, the tag `vX.Y.Z` on that commit. The release workflow checks
-   the tag (`version.py check`), then builds, signs and publishes as before.
+   `Cargo.toml` line and `Cargo.lock`. `python tools/release/changelog.py release X.Y.Z --date
+   YYYY-MM-DD [--summary "<the release in a sentence or two>"]` writes `## [X.Y.Z] - YYYY-MM-DD`
+   into [CHANGELOG.md](CHANGELOG.md), under `## [Unreleased]`, from the files in
+   [`changes/`](changes) (one per change, [CONTRIBUTING.md](CONTRIBUTING.md#changelog-entries)),
+   and deletes them: its sections in the order Added, Changed, Deprecated, Removed, Fixed,
+   Security, and each section's entries in their files' names' order (rename a file to move its
+   entry). Read the section through before merging. [ROADMAP.md](ROADMAP.md) moves the version
+   to done. The website's "Coming with version X.Y.Z" notes go by themselves.
+2. Before the tag: on main, `python tools/i18n/translate.py --all` fills the texts the cycle added
+   (it sends only the rows a catalog lacks; commit its catalogs in their own pull request).
+   `python tools/i18n/complete_check.py` lists what is still missing per language; the release
+   workflow runs it first and stops the release when any catalog lacks a row of `i18n/en.tsv`.
+   Pull requests are not gated: they add English only.
+3. Once it is merged and verified, the tag `vX.Y.Z` on that commit. The release workflow checks
+   the tag (`version.py check`), then builds, signs and publishes as before. Once the release is
+   published it builds the Docker image (`.github/workflows/docker.yml`); when that didn't happen,
+   `gh workflow run docker.yml -f tag=vX.Y.Z` builds it from the tag (`-f latest=false` for a
+   release that isn't the newest).
 
 ## Opening the next cycle
 
 Right after the release: a pull request "Main is X.Y.(Z+1)-pre.1" (or the next minor version's)
-with `python tools/release/version.py set X.Y.Z-pre.1` and a new `## [Unreleased]` in the
-changelog. A later test build of the same cycle is `-pre.2`, and so on.
+with `python tools/release/version.py set X.Y.Z-pre.1`. The changelog's `## [Unreleased]` stays
+where it is (its note now names the coming version), and the cycle's changes gather in
+`changes/` again. A later test build of the same
+cycle is `-pre.2`, and so on.

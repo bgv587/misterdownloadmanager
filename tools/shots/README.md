@@ -68,6 +68,9 @@ release's.
 ## Adding a picture
 
 1. Add a `[[shot]]` to `shots.toml` (its header says what each key does).
+   `ring` circles a control, `marks` numbers several, `arrow` points at one from a side
+   (`start`, `end`, `top`, a corner or a point), for a small control a ring alone doesn't make
+   plain; its tests: `python -I -m unittest discover -s tools/shots/tests`.
 2. `python tools/shots/make.py --only <id>`, then look at `docs/images/help/<id>.webp`.
 3. `python tools/shots/make.py snippet <id>` prints its Markdown; paste it into the page under
    its heading.
@@ -141,5 +144,21 @@ changed; the contact sheet boxes them in magenta too.
   composition: MDM paints the frame), a Linux desktop (its window manager's frame). Each lab
   machine's own runner takes them; `--import win7-classic=<folder> --no-host` makes its sheets.
 
-Hover and pressed states aren't in it: an off-screen window takes no pointer, and nothing here
-moves the real one.
+- `--states rest,hover:close,pressed:close` adds the caption buttons under the pointer and
+  pressed (`hover:` or `pressed:` with `close`, `maximize`, `minimize` or `tray`): an off-screen
+  window takes no pointer, so those runs set `MDM_TEST_CAPTION_STATE`, which only paints the
+  buttons so; nothing moves the real pointer or clicks.
+- `--compare-renderers` sets each `--renderer`'s pictures beside the first one's, the same build
+  (`host-opengl-vs-default-z125.png` and its `-diff.png`); `summary.txt` lists each crop that
+  differs, with how many pixels and by how much, and how many of them are in the title bar (the
+  crops' first 32 points); the rest is the window's content. The title bars MDM composes on
+  the processor (docs/themes.md) must come out the same from every renderer. `--renderer llvmpipe` needs
+  `--mesa <folder>`, a folder with Mesa's `opengl32.dll` and `libgallium_wgl.dll`: each run's
+  data folder is a new one, which takes that Mesa as its own, and the run stops if MDM draws
+  with anything else (without Mesa, MDM would draw with WARP). Off the screens, though, a
+  window drawn by Mesa on Windows isn't in its pictures after its first frames (the main window
+  stays as it started, a dialog is black): its rows come from a screen, a virtual machine's
+  (`--import`).
+- `--lang en,de,ar` adds a run per language: a long one (German) and a right-to-left one (Arabic,
+  whose crops are mirrored: the buttons at the window's left). The sheet's last column is the
+  dialog's whole title bar at 1x, where a cut title shows.

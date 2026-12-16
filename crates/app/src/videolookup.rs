@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use mdm_ipc::api::{VideoChoice, VideoLookupAnswer, VideoNotice, VideoSubtitle, lookup};
@@ -34,8 +34,9 @@ pub const TTL: Duration = Duration::from_secs(10 * 60);
 pub const KEPT: usize = 20;
 /// yt-dlp look-ups running at once; one more is answered `busy`.
 pub const RUNNING: usize = 2;
-/// Choices offered at most (a page has a handful; the browser's messages are capped at 1 MB).
-const CHOICES: usize = 64;
+/// Choices offered at most (a page has a handful, twice that with the pictures alone, #1735; the
+/// browser's messages are capped at 1 MB).
+const CHOICES: usize = 96;
 /// The longest title and message sent to the browser.
 const TITLE_MAX: usize = 300;
 const MESSAGE_MAX: usize = 2000;
@@ -51,6 +52,86 @@ pub enum Found {
     List,
     /// yt-dlp's error.
     Failed(String),
+    /// Not looked up: its helpers aren't there ([`Missing`]).
+    NotLooked(Missing),
+}
+
+/// Why a look-up wasn't run: what the menu is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// yt-dlp isn't installed.
+    Ytdlp,
+    /// The first read of the helpers didn't come in time ([`Helpers::Later`]).
+    Late,
+}
+
+impl Missing {
+    /// The menu's answer.
+    pub fn answer(self) -> VideoLookupAnswer {
+        match self {
+            Missing::Ytdlp => VideoLookupAnswer::failed(lookup::NO_YTDLP, None),
+            Missing::Late => VideoLookupAnswer::failed(lookup::ERROR, Some(no_helpers_yet())),
+        }
+    }
+}
+
+/// yt-dlp's program, whether ffmpeg is there (the qualities that need merging are offered), and
+/// whether yt-dlp is the system's own copy (which MDM never updates automatically).
+pub struct Known {
+    pub exe: PathBuf,
+    pub merge: bool,
+    pub system_ytdlp: bool,
+}
+
+/// The helpers a look-up runs with, as the shared status has them (helperstatus.rs).
+pub enum Helpers {
+    /// Known already from the shared status.
+    Known(Known),
+    /// Not known yet (the browser started MDM for this look-up, before the first read of them was
+    /// in): the look-up's own thread waits for them, never the window's.
+    Later(Box<dyn FnOnce() -> Result<Known, Missing> + Send>),
+}
+
+/// How long a look-up that came before the first read of the helpers waits for it, on its own
+/// thread ([`Helpers::Later`]).
+pub const HELPERS_WAIT: Duration = Duration::from_secs(10);
+
+/// The helpers for a look-up of the browser's menu: as `latest` (the shared status's latest copy)
+/// has them, or, with none yet, as `shared`'s first copy will, waited for on the look-up's own
+/// thread at most `limit` (and asked for, if it wasn't). Never a file call nor a wait here (the
+/// window's thread). Err: answered at once ([`Missing::answer`]: yt-dlp isn't there).
+pub fn helpers_for(
+    latest: Option<Arc<crate::helperstatus::Status>>,
+    shared: &'static crate::helperstatus::Shared,
+    limit: Duration,
+) -> Result<Helpers, Missing> {
+    match latest {
+        Some(status) => tools_of(&status).map(Helpers::Known),
+        None => {
+            shared.opened();
+            Ok(Helpers::Later(Box::new(move || {
+                let status = shared.wait_first(limit).ok_or(Missing::Late)?;
+                tools_of(&status)
+            })))
+        }
+    }
+}
+
+/// What the menu says when the helpers weren't known in time.
+fn no_helpers_yet() -> String {
+    // i18n: the browser's video menu, when MDM had just started and couldn't find out in time whether yt-dlp is installed
+    crate::i18n::t("MDM couldn't check its helpers in time. Try again in a moment.").to_owned()
+}
+
+/// yt-dlp's program, whether ffmpeg is there, and whether yt-dlp is the system's copy, from
+/// `status`.
+fn tools_of(status: &crate::helperstatus::Status) -> Result<Known, Missing> {
+    let tool = status.found.ytdlp.as_ref().ok_or(Missing::Ytdlp)?;
+    Ok(Known {
+        exe: tool.exe.clone(),
+        merge: status.found.ffmpeg.is_some(),
+        system_ytdlp: tool.is_system(),
+    })
 }
 
 impl Found {
@@ -93,8 +174,21 @@ struct Search {
     found: Shared,
     /// yt-dlp's look-up as it answered, for the download chosen from it.
     info: InfoSlot,
-    /// Its choices are merged qualities (ffmpeg was there).
-    merge: bool,
+    /// Its choices are merged qualities (ffmpeg was there): known once its helpers are
+    /// ([`Helpers::Later`]: set by its thread before anything is found).
+    merge: Merge,
+    /// Whether the look-up ran the system's yt-dlp (#2973, #2731): known once its helpers are.
+    system_ytdlp: Merge,
+    /// The menu that asked lists the picture without its sound too (#1735, [`offered`]).
+    silent: bool,
+}
+
+/// Whether a look-up's choices are merged qualities, once known.
+pub type Merge = Arc<OnceLock<bool>>;
+
+/// A [`Merge`] known already.
+fn merge_of(merge: bool) -> Merge {
+    Arc::new(OnceLock::from(merge))
 }
 
 /// What makes two clicks one look-up ([`Lookups::share`]): the address looked up and everything
@@ -136,6 +230,7 @@ struct Recent {
     started: Instant,
     found: Shared,
     info: InfoSlot,
+    system_ytdlp: Merge,
 }
 
 /// A running look-up's place among the [`RUNNING`]: given back when dropped, however its
@@ -157,8 +252,11 @@ pub struct Job {
     pub external_subs: Vec<mdm_ipc::ExternalSub>,
     pub found: Shared,
     pub info: InfoSlot,
-    /// The qualities that need merging are offered (ffmpeg is there).
-    pub merge: bool,
+    /// The qualities that need merging are offered (ffmpeg is there), once its helpers are
+    /// known.
+    pub merge: Merge,
+    /// Whether the look-up ran the system's yt-dlp (#2973), once its helpers are known.
+    pub system_ytdlp: Merge,
     pub running: Running,
 }
 
@@ -177,45 +275,63 @@ pub struct Picked {
     pub merge: bool,
 }
 
-/// The look-ups the browser's quality menu asked for (`App::lookups`).
-#[derive(Default)]
+/// The look-ups the browser's quality menu asked for (`App::lookups`, shared: [`Menu`]).
 pub struct Lookups {
     searches: HashMap<String, Search>,
     /// The look-ups a click may share, at most [`KEPT`], for [`TTL`] after they began.
     recent: Vec<Recent>,
     running: Arc<AtomicUsize>,
-    sub_pref: Subs,
+    /// Options' subtitles (`settings.video_subs`), for the one preselected; None while MDM
+    /// starts, before its list is read ([`Menu::starting`]).
+    sub_pref: Option<Subs>,
+}
+
+impl Default for Lookups {
+    fn default() -> Self {
+        Lookups {
+            searches: HashMap::new(),
+            recent: Vec::new(),
+            running: Arc::default(),
+            sub_pref: Some(Subs::default()),
+        }
+    }
 }
 
 impl Lookups {
     /// Updates the default subtitle preference (`settings.video_subs`) used for preselection.
-    pub fn set_sub_pref(&mut self, pref: Subs) {
-        self.sub_pref = pref;
+    pub fn set_sub_pref(&mut self, pref: &Subs) {
+        if self.sub_pref.as_ref() != Some(pref) {
+            self.sub_pref = Some(pref.clone());
+        }
     }
-    /// Look `ask` up with yt-dlp `exe` and the browser's context of `cmd` (`rt`: for a plain
-    /// file's server): answered at once, `pending` with its token (`busy` while [`RUNNING`] run
-    /// already).
+    /// Look `ask` up with `helpers` (yt-dlp's program, and whether ffmpeg is there: the
+    /// qualities that need merging are offered, as the window offers them) and the browser's
+    /// context of `cmd` (`rt`: for a plain file's server): answered at once, never waiting,
+    /// `pending` with its token (`busy` while [`RUNNING`] run already). Helpers not known yet
+    /// ([`Helpers::Later`]) are waited for on the look-up's own thread; such a look-up is never
+    /// shared (what it offers isn't known before).
     pub fn start(
         &mut self,
         ask: &mdm_ipc::VideoLookup,
         cmd: &mdm_ipc::Command,
-        exe: PathBuf,
+        helpers: Helpers,
         rt: tokio::runtime::Handle,
         now: Instant,
     ) -> VideoLookupAnswer {
-        // The qualities that need merging, when ffmpeg is there (as the window offers them).
-        let merge = mdm_tools::tools_dir()
-            .as_deref()
-            .and_then(mdm_tools::ffmpeg::installed)
-            .is_some();
-        if let Some(token) = self.share(ask, cmd, merge, now) {
+        let (merge, system_ytdlp) = match &helpers {
+            Helpers::Known(k) => (Some(k.merge), Some(k.system_ytdlp)),
+            Helpers::Later(_) => (None, None),
+        };
+        if let Some(merge) = merge
+            && let Some(token) = self.share(ask, cmd, merge, now)
+        {
             return self.poll(&token, now);
         }
-        let Some(job) = self.begin(ask, cmd, merge, now) else {
+        let Some(job) = self.open(ask, cmd, merge, system_ytdlp, now) else {
             return VideoLookupAnswer::of(lookup::BUSY);
         };
         let (token, found, info) = (job.token.clone(), job.found.clone(), job.info.clone());
-        match run(job, exe, rt) {
+        match run(job, helpers, rt) {
             Ok(()) => VideoLookupAnswer::pending(&token),
             // No thread for it (its place came back with the job): said as yt-dlp's error is.
             Err(e) => {
@@ -250,10 +366,14 @@ impl Lookups {
                 && match &*lock(&r.found) {
                     Found::Looking => age < LOOKUP_WAIT,
                     Found::Video(..) => age < TTL,
-                    Found::List | Found::Failed(_) => false,
+                    Found::List | Found::Failed(_) | Found::NotLooked(..) => false,
                 }
         })?;
-        let (found, info) = (earlier.found.clone(), earlier.info.clone());
+        let (found, info, system_ytdlp) = (
+            earlier.found.clone(),
+            earlier.info.clone(),
+            earlier.system_ytdlp.clone(),
+        );
         if !context.external_subs.is_empty()
             && let Found::Video(v, _) = &mut *lock(&found)
         {
@@ -270,7 +390,9 @@ impl Lookups {
                 created: now,
                 found,
                 info,
-                merge,
+                merge: merge_of(merge),
+                system_ytdlp,
+                silent: ask.silent,
             },
         );
         Some(token)
@@ -304,7 +426,7 @@ impl Lookups {
                 && match &*lock(&r.found) {
                     Found::Looking => age < LOOKUP_WAIT,
                     Found::Video(..) => age < TTL,
-                    Found::List | Found::Failed(_) => false,
+                    Found::List | Found::Failed(_) | Found::NotLooked(..) => false,
                 }
         })?;
         Some((recent.found.clone(), recent.info.clone()))
@@ -312,6 +434,8 @@ impl Lookups {
 
     /// A new look-up of `ask` with the browser's context of `cmd` (`merge`: offering merged
     /// qualities), for the caller to run ([`run`]); none (`busy`) while [`RUNNING`] run already.
+    /// The tests' way in ([`Lookups::start`] opens its own).
+    #[cfg(test)]
     pub fn begin(
         &mut self,
         ask: &mdm_ipc::VideoLookup,
@@ -319,9 +443,22 @@ impl Lookups {
         merge: bool,
         now: Instant,
     ) -> Option<Job> {
+        self.open(ask, cmd, Some(merge), Some(false), now)
+    }
+
+    /// [`Lookups::begin`], with `merge` and `system_ytdlp` not known yet (None: its helpers are
+    /// waited for on its thread, [`Helpers::Later`]); a click shares it only when it is known.
+    fn open(
+        &mut self,
+        ask: &mdm_ipc::VideoLookup,
+        cmd: &mdm_ipc::Command,
+        merge: Option<bool>,
+        system_ytdlp: Option<bool>,
+        now: Instant,
+    ) -> Option<Job> {
         self.prune(now);
-        // Only this (the window's) thread takes places; the look-ups' threads only give them
-        // back, so the count can't pass RUNNING between the check and the taking.
+        // Places are taken only under the look-ups' lock ([`Menu`]); the look-ups' threads only
+        // give them back, so the count can't pass RUNNING between the check and the taking.
         if self.running.load(Ordering::SeqCst) >= RUNNING {
             return None;
         }
@@ -334,6 +471,8 @@ impl Lookups {
         let store_id = store(&ask.store_id);
         let found = Shared::default();
         let info = InfoSlot::new(now);
+        let merged: Merge = Arc::new(merge.map(OnceLock::from).unwrap_or_default());
+        let sys: Merge = Arc::new(system_ytdlp.map(OnceLock::from).unwrap_or_default());
         let job = Job {
             token: token.clone(),
             address: address.clone(),
@@ -341,21 +480,25 @@ impl Lookups {
             external_subs: context.external_subs.clone(),
             found: found.clone(),
             info: info.clone(),
-            merge,
+            merge: merged.clone(),
+            system_ytdlp: sys.clone(),
             running,
         };
         // The one a later click shares, in place of any earlier one of the same thing.
-        let key = Key::of(&context, &store_id, merge);
-        self.recent.retain(|r| r.key != key);
-        while self.recent.len() >= KEPT {
-            self.recent.remove(0);
+        if let Some(merge) = merge {
+            let key = Key::of(&context, &store_id, merge);
+            self.recent.retain(|r| r.key != key);
+            while self.recent.len() >= KEPT {
+                self.recent.remove(0);
+            }
+            self.recent.push(Recent {
+                key,
+                started: now,
+                found: found.clone(),
+                info: info.clone(),
+                system_ytdlp: sys.clone(),
+            });
         }
-        self.recent.push(Recent {
-            key,
-            started: now,
-            found: found.clone(),
-            info: info.clone(),
-        });
         self.searches.insert(
             token,
             Search {
@@ -365,7 +508,9 @@ impl Lookups {
                 created: now,
                 found,
                 info,
-                merge,
+                merge: merged,
+                system_ytdlp: sys,
+                silent: ask.silent,
             },
         );
         Some(job)
@@ -389,9 +534,12 @@ impl Lookups {
     /// How look-up `token` goes (`gone`: never given, or forgotten).
     pub fn poll(&mut self, token: &str, now: Instant) -> VideoLookupAnswer {
         self.prune(now);
-        match self.searches.get(token) {
-            Some(s) => answer(token, s, &self.sub_pref),
-            None => VideoLookupAnswer::of(lookup::GONE),
+        match (self.searches.get(token), &self.sub_pref) {
+            (Some(s), Some(pref)) => answer(token, s, pref),
+            // MDM is starting: until Options are read (their subtitles and the interface's
+            // language, which the answer is in), it is `pending`; the browser asks again.
+            (Some(_), None) => VideoLookupAnswer::pending(token),
+            (None, _) => VideoLookupAnswer::of(lookup::GONE),
         }
     }
 
@@ -412,8 +560,16 @@ impl Lookups {
         if pick.choice >= CHOICES {
             return None;
         }
+        let merge = s.merge.get().copied().unwrap_or(false);
         let (video, choice) = match &*lock(&s.found) {
-            Found::Video(v, choices) => (v.clone(), choices.get(pick.choice)?.clone()),
+            Found::Video(v, choices) => (
+                v.clone(),
+                offered(v, choices, merge, s.silent)
+                    .get(pick.choice)?
+                    .0
+                    .as_ref()
+                    .clone(),
+            ),
             _ => return None,
         };
         let s = self.searches.remove(&pick.token)?;
@@ -425,7 +581,8 @@ impl Lookups {
             sub_lang: pick.sub_lang.clone(),
             sub_auto: pick.sub_auto,
             info: s.info,
-            merge: s.merge,
+            // Known: its thread wrote it before the video was found.
+            merge,
         })
     }
 
@@ -437,6 +594,94 @@ impl Lookups {
         self.recent
             .retain(|r| now.saturating_duration_since(r.started) < TTL);
     }
+}
+
+/// The look-ups, shared by the window (`App::lookups`: a choice, Download video's window, the
+/// clock's pruning) and the app's command channel, where the browser's look-ups and its
+/// questions about them are answered as they arrive ([`answer_here`]). They need no window, and
+/// waited for one: the app takes commands on its frames, and a look-up sent as MDM started,
+/// before the first frame (seconds on a slow computer), outlasted the channel's 2 s; the
+/// browser was told `busy` while the look-up, taken at the first frame, ran for nobody.
+#[derive(Clone, Default)]
+pub struct Menu(Arc<Mutex<Lookups>>);
+
+impl Menu {
+    /// The app's, made as it starts, before its list is read: answers about found videos wait
+    /// for Options ([`Lookups::poll`]; set by [`Lookups::set_sub_pref`]).
+    pub fn starting() -> Menu {
+        Menu(Arc::new(Mutex::new(Lookups {
+            sub_pref: None,
+            ..Default::default()
+        })))
+    }
+
+    /// The look-ups, for a moment (nothing waits while they are held: no file call, no wait for
+    /// a look-up's thread).
+    pub fn lock(&self) -> MutexGuard<'_, Lookups> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The browser's quality menu asking about a look-up: a new one (`video_lookup`, with
+    /// `helpers`' yt-dlp and ffmpeg, or a wait for them on its own thread) or a question about one
+    /// (`video_poll`), answered at once as the window answered it (`App::quality_menu`); `rt`
+    /// for the look-up's thread. None for anything else (a choice: the window adds it).
+    pub fn answer(
+        &self,
+        cmd: &mdm_ipc::Command,
+        rt: &tokio::runtime::Handle,
+        headless: bool,
+        helpers: impl FnOnce() -> Result<Helpers, Missing>,
+    ) -> Option<VideoLookupAnswer> {
+        if cmd.video_lookup.is_none() && cmd.video_poll.is_none() {
+            return None;
+        }
+        if crate::app::menu_needs_window(cmd, headless) {
+            return Some(VideoLookupAnswer::of(lookup::USE_WINDOW));
+        }
+        let now = Instant::now();
+        if let Some(ask) = &cmd.video_lookup {
+            return Some(match helpers() {
+                Ok(helpers) => self.lock().start(ask, cmd, helpers, rt.clone(), now),
+                Err(missing) => missing.answer(),
+            });
+        }
+        let token = cmd.video_poll.as_ref()?;
+        Some(self.lock().poll(token, now))
+    }
+}
+
+/// The app's command channel, for each question as it arrives (lib.rs, `mdm_ipc::serve_answering`):
+/// the quality menu's look-ups and questions about them answered here, on the channel's thread,
+/// whatever the window does ([`Menu::answer`], the helpers as the shared status has them, as
+/// `App::quality_menu` takes them); everything else (None) for the window, in its turn: the
+/// aria2 RPC's questions (which `App::answer` takes first), a paired device's (never the
+/// menu's), a choice made in the menu.
+pub fn answer_here(
+    menu: &Menu,
+    cmd: &mdm_ipc::Command,
+    rt: &tokio::runtime::Handle,
+) -> Option<String> {
+    answer_here_with(menu, cmd, rt, || {
+        helpers_for(
+            crate::helperstatus::latest(),
+            crate::helperstatus::shared(),
+            HELPERS_WAIT,
+        )
+    })
+}
+
+/// [`answer_here`], a look-up's helpers from `helpers` (a test's own).
+fn answer_here_with(
+    menu: &Menu,
+    cmd: &mdm_ipc::Command,
+    rt: &tokio::runtime::Handle,
+    helpers: impl FnOnce() -> Result<Helpers, Missing>,
+) -> Option<String> {
+    if cmd.aria2.is_some() || cmd.remote {
+        return None;
+    }
+    menu.answer(cmd, rt, false, helpers)
+        .map(|a| mdm_ipc::api::line(&a))
 }
 
 /// A cookie store's name, none when blank.
@@ -562,7 +807,7 @@ fn title_of<'a>(v: &'a Video, address: &str, context: &'a mdm_ipc::Command) -> &
 /// and what the menu's line says beside it (#755: height, codec, frame rate, range; #801: an
 /// about size; #1439: the most compatible one; #1961: its sound's language, the original
 /// marked, when the video's comes in several).
-fn menu_choice(v: &Video, c: &Choice) -> VideoChoice {
+fn menu_choice(v: &Video, c: &Choice, silent: bool) -> VideoChoice {
     let language = c.language.as_deref().map(|code| {
         let original = mdm_tools::resolve::sound_languages(v)
             .iter()
@@ -583,18 +828,62 @@ fn menu_choice(v: &Video, c: &Choice) -> VideoChoice {
         range: c.range.clone(),
         approx: c.approx && c.size.is_some(),
         compatible: mdm_tools::resolve::is_compatible(c),
+        silent,
     }
+}
+
+/// The choices look-up `s`'s menu is offered for video `v` (`choices`, as the Download video
+/// window has them), each with whether it is the picture alone: then, when it asked for them
+/// (#1735), the pictures without their sound ([`mdm_tools::resolve::silent_choices`], with
+/// ffmpeg when `merge`). A menu picks by place in this list, so the others keep theirs, and an
+/// older one, which never asks, sees the list it always had.
+fn offered<'a>(
+    v: &Video,
+    choices: &'a [Choice],
+    merge: bool,
+    silent: bool,
+) -> Vec<(std::borrow::Cow<'a, Choice>, bool)> {
+    let mut out: Vec<_> = choices
+        .iter()
+        .map(|c| (std::borrow::Cow::Borrowed(c), false))
+        .collect();
+    if silent {
+        out.extend(
+            mdm_tools::resolve::silent_choices(v, merge)
+                .into_iter()
+                .map(|c| (std::borrow::Cow::Owned(c), true)),
+        );
+    }
+    out.truncate(CHOICES);
+    out
 }
 
 /// What the menu says with video `v`'s choices, as the Download video window says it (#852:
 /// YouTube looked up without a JavaScript runtime), with its help page in MDM's language.
 fn notice(v: &Video) -> Option<VideoNotice> {
-    v.needs_js_runtime.then(|| VideoNotice {
+    v.needs_js_runtime.then(runtime_notice)
+}
+
+/// The menu's note that YouTube needs a JavaScript runtime, with its help page: beside the
+/// qualities found without one, or a failed look-up's error when none was left (#3108).
+fn runtime_notice() -> VideoNotice {
+    VideoNotice {
         text: crate::videodlg::js_runtime_note().to_owned(),
         // i18n: link in the browser's video menu, after the note that YouTube needs a JavaScript runtime: opens the help page that says how to install Node.js or Deno
         link: crate::i18n::t("How to install one").to_owned(),
         url: crate::help::page_url(crate::videodlg::JS_RUNTIME_HELP, crate::i18n::code()),
-    })
+    }
+}
+
+/// The menu's note when a failed look-up ran the system's yt-dlp and the error looks like an
+/// outdated yt-dlp (#2973, #2731), with its help page.
+fn outdated_system_ytdlp_notice() -> VideoNotice {
+    VideoNotice {
+        text: crate::videodlg::outdated_system_ytdlp_note().to_owned(),
+        // i18n: link in the browser's video menu, after the note that a failed look-up used the system's yt-dlp: opens the help page that explains how MDM updates its own helpers
+        link: crate::i18n::t("How to fix it").to_owned(),
+        url: crate::help::page_url(crate::videodlg::HELPER_UPDATES_HELP, crate::i18n::code()),
+    }
 }
 
 /// The answer for look-up `token` as it stands: the choices labelled in MDM's language, an
@@ -611,11 +900,15 @@ fn answer(token: &str, s: &Search, sub_pref: &Subs) -> VideoLookupAnswer {
             VideoLookupAnswer {
                 token: Some(token.to_owned()),
                 title: Some(cut(title_of(v, &s.address, &s.context), TITLE_MAX)),
-                choices: choices
-                    .iter()
-                    .take(CHOICES)
-                    .map(|c| menu_choice(v, c))
-                    .collect(),
+                choices: offered(
+                    v,
+                    choices,
+                    s.merge.get().copied().unwrap_or(false),
+                    s.silent,
+                )
+                .iter()
+                .map(|(c, silent)| menu_choice(v, c, *silent))
+                .collect(),
                 subtitles,
                 default_sub,
                 notice: notice(v),
@@ -623,10 +916,24 @@ fn answer(token: &str, s: &Search, sub_pref: &Subs) -> VideoLookupAnswer {
             }
         }
         Found::List => VideoLookupAnswer::of(lookup::LIST),
+        Found::NotLooked(missing) => missing.answer(),
         Found::Failed(e) => {
             let message =
                 crate::videodlg::request_error(e, &crate::videodlg::from_browser(&s.context));
-            VideoLookupAnswer::failed(lookup::ERROR, Some(cut(&message, MESSAGE_MAX)))
+            let notice = if mdm_tools::proc::runtime_missing_failure(e) {
+                Some(runtime_notice())
+            } else if s.system_ytdlp.get().copied().unwrap_or(false)
+                && mdm_tools::autoupdate::outdated(mdm_tools::autoupdate::Tool::YtDlp, e)
+                && !mdm_tools::helpers_frozen()
+            {
+                Some(outdated_system_ytdlp_notice())
+            } else {
+                None
+            };
+            VideoLookupAnswer {
+                notice,
+                ..VideoLookupAnswer::failed(lookup::ERROR, Some(cut(&message, MESSAGE_MAX)))
+            }
         }
     }
 }
@@ -636,19 +943,26 @@ fn answer(token: &str, s: &Search, sub_pref: &Subs) -> VideoLookupAnswer {
 /// as the Download video window does (#611): MDM's own selector for it, the file named as the
 /// Download video window names it, the subtitles that window would preselect from `pref`
 /// (settings.video_subs, not changed by it), started now unless `start_now` is false (Options:
-/// only add to the queue), from the look-up's own yt-dlp answer (its first run). None for an
-/// address MDM can't take.
+/// only add to the queue), from the look-up's own yt-dlp answer (its first run), in the file
+/// the window last chose (`container`, settings.video_container, #2667: an MKV for a video when
+/// the look-up had ffmpeg). None for an address MDM can't take.
 pub fn video_add(
     p: Picked,
     folder: &Path,
     music: Option<&Path>,
     start_now: bool,
     pref: &Subs,
+    container: mdm_tools::video::Container,
 ) -> Option<VideoAdd> {
     let page = url::Url::parse(&p.address)
         .ok()
         .filter(|u| matches!(u.scheme(), "http" | "https"))?;
-    let name = crate::videodlg::file_name(title_of(&p.video, &p.address, &p.context), &p.choice);
+    let container = crate::videodlg::container_for(&p.choice, container, p.merge);
+    let name = crate::videodlg::file_name_in(
+        title_of(&p.video, &p.address, &p.context),
+        &p.choice,
+        container,
+    );
     let (category, folder) = match music {
         Some(m) if mdm_tools::resolve::is_audio(&p.choice) => (crate::model::Category::Music, m),
         _ => (crate::model::Category::Video, folder),
@@ -696,6 +1010,7 @@ pub fn video_add(
         named: false,
         duration: crate::videodlg::whole_seconds(p.video.duration),
         part: None,
+        container,
     })
 }
 
@@ -764,13 +1079,25 @@ fn settle(
     }
 }
 
-/// Run `job` with yt-dlp `exe` on a thread of its own, as the Download video window looks a
+/// The helpers of a look-up asked before they were known ([`Helpers::Later`]), waited for on its
+/// thread, the wait logged.
+fn waited(wait: Box<dyn FnOnce() -> Result<Known, Missing> + Send>) -> Result<Known, Missing> {
+    let asked = Instant::now();
+    let known = wait();
+    tracing::info!(
+        "video look-up: asked before the helpers were known; waited {} ms for them on its own thread",
+        asked.elapsed().as_millis()
+    );
+    known
+}
+
+/// Run `job` with `helpers` on a thread of its own, as the Download video window looks a
 /// video up (`rt`: a plain file's size from its server, and an HLS stream's playlists): its
-/// state written when yt-dlp answers (within its 90 s, twice that without the cookies), or
-/// sooner when MDM reads the stream itself ([`settle`]), its place given back as the thread
-/// ends. A look-up forgotten meanwhile (10 minutes, or 20 newer ones) ends all the same, with
-/// nothing to read it.
-pub fn run(job: Job, exe: PathBuf, rt: tokio::runtime::Handle) -> std::io::Result<()> {
+/// helpers waited for there when they aren't known yet ([`Helpers::Later`]), its state written
+/// when yt-dlp answers (within its 90 s, twice that without the cookies), or sooner when MDM
+/// reads the stream itself ([`settle`]), its place given back as the thread ends. A look-up
+/// forgotten meanwhile (10 minutes, or 20 newer ones) ends all the same, with nothing to read it.
+pub fn run(job: Job, helpers: Helpers, rt: tokio::runtime::Handle) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("mdm-video-lookup".into())
         .spawn(move || {
@@ -780,7 +1107,8 @@ pub fn run(job: Job, exe: PathBuf, rt: tokio::runtime::Handle) -> std::io::Resul
                 external_subs,
                 found,
                 info,
-                merge,
+                merge: merged,
+                system_ytdlp: sys,
                 running,
                 ..
             } = job;
@@ -788,6 +1116,24 @@ pub fn run(job: Job, exe: PathBuf, rt: tokio::runtime::Handle) -> std::io::Resul
                 found: found.clone(),
                 info: info.clone(),
             };
+            let Known {
+                exe,
+                merge,
+                system_ytdlp,
+            } = match helpers {
+                Helpers::Known(known) => known,
+                Helpers::Later(wait) => match waited(wait) {
+                    Ok(known) => known,
+                    // No yt-dlp, or not known in time: said so (its place given back as it ends).
+                    Err(missing) => {
+                        *lock(&found) = Found::NotLooked(missing);
+                        return;
+                    }
+                },
+            };
+            // Before anything is found: a choice taken from it reads it (`Lookups::pick`).
+            let _ = merged.set(merge);
+            let _ = sys.set(system_ytdlp);
             // A stream's playlist MDM reads exactly as yt-dlp would (as Options' proxy, or a
             // site rule's for its address, #1960, and the browser's request for it); none for
             // anything else.
@@ -856,6 +1202,7 @@ mod tests {
             address: address.into(),
             title: title.map(str::to_owned),
             store_id: store.map(str::to_owned),
+            silent: false,
         }
     }
 
@@ -885,6 +1232,66 @@ mod tests {
     fn answered(job: &Job, json: &str) {
         let v = mdm_tools::resolve::parse_looked(json.as_bytes()).unwrap();
         *lock(&job.found) = Found::of(Ok(v), false);
+    }
+
+    /// #1735: the pictures without their sound, only for a menu that asks for them, after every
+    /// other choice (whose places stay what an older menu picks by); a pick of one downloads that
+    /// picture alone.
+    #[test]
+    fn the_picture_alone_only_for_a_menu_that_asks() {
+        const DASH: &str = r#"{"title": "A talk", "duration": 60, "formats": [
+            {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "filesize": 1000000},
+            {"format_id": "136", "ext": "mp4", "height": 720, "vcodec": "avc1", "acodec": "none", "filesize": 20000000},
+            {"format_id": "247", "ext": "webm", "height": 720, "vcodec": "vp9", "acodec": "none", "filesize": 15000000}]}"#;
+        let mut l = Lookups::default();
+        let now = Instant::now();
+        let mut ask = look(PAGE, None, None);
+        let old = l.begin(&ask, &sent(false, "a=1"), true, now).unwrap();
+        ask.silent = true;
+        let new = l.begin(&ask, &sent(false, "b=2"), true, now).unwrap();
+        for job in [&old, &new] {
+            let v = mdm_tools::resolve::parse_looked(DASH.as_bytes()).unwrap();
+            *lock(&job.found) = Found::of(Ok(v), true);
+        }
+        let before = l.poll(&old.token, now).choices;
+        assert!(
+            before.iter().all(|c| !c.silent),
+            "an older menu's list is as it was"
+        );
+        let after = l.poll(&new.token, now).choices;
+        assert_eq!(
+            &after[..before.len()],
+            &before[..],
+            "the others keep their places"
+        );
+        let silent: Vec<_> = after[before.len()..].iter().collect();
+        assert_eq!(silent.len(), 2);
+        assert!(
+            silent
+                .iter()
+                .all(|c| c.silent && !c.audio && c.height == Some(720))
+        );
+        assert_eq!(
+            silent
+                .iter()
+                .map(|c| (c.ext.as_str(), c.size))
+                .collect::<Vec<_>>(),
+            [("webm", Some(15_000_000)), ("mp4", Some(20_000_000))],
+            "each in its own file, sized without the sound"
+        );
+        // An older menu can't pick past its list; the newer one's pick is the picture alone.
+        assert!(
+            l.pick(&pick(&old.token, before.len(), None), false, now)
+                .is_none()
+        );
+        let picked = l
+            .pick(&pick(&new.token, before.len() + 1, None), false, now)
+            .unwrap();
+        assert_eq!(
+            picked.choice.selector,
+            "136/bv[height=720][vcodec^=avc1]/bv[height=720]"
+        );
+        assert!(!mdm_tools::resolve::is_audio(&picked.choice));
     }
 
     #[test]
@@ -1295,76 +1702,101 @@ mod tests {
             Found::Failed(e) => format!("failed: {e}"),
             _ => "other".into(),
         };
-        let reading = |title: &'static str, ms: u64| {
-            let v = (!title.is_empty()).then(|| video(title));
-            async move {
-                tokio::time::sleep(Duration::from_millis(ms)).await;
-                v
+        // Every order below is made by the test, never by a sleep: a busy computer can keep
+        // either thread waiting longer than any sleep (seen beside 512 busy threads). `STUCK`
+        // only turns a hang into a failure; it is never the time a check is about.
+        const STUCK: Duration = Duration::from_secs(60);
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !done() {
+                assert!(since.elapsed() < STUCK, "still waiting for {what}");
+                std::thread::yield_now();
             }
+        };
+        // MDM's reading, its answer at once (none for "").
+        let reading = |title: &'static str| {
+            let v = (!title.is_empty()).then(|| video(title));
+            async move { v }
+        };
+        // MDM's reading held until the test lets it go (`go`), its end told (`ended`).
+        let held = |title: &'static str| {
+            let v = (!title.is_empty()).then(|| video(title));
+            let (go, gate) = tokio::sync::oneshot::channel::<()>();
+            let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let told = ended.clone();
+            let fast = async move {
+                let _ = tokio::time::timeout(STUCK, gate).await;
+                told.store(true, Ordering::SeqCst);
+                v
+            };
+            (go, ended, fast)
         };
         let fresh = || (Shared::default(), InfoSlot::new(Instant::now()));
 
         // MDM's reading first: the menu's; yt-dlp's kept for the download.
         let (found, info) = fresh();
-        settle(
-            &found,
-            &info,
-            false,
-            rt.handle(),
-            reading("mine", 0),
-            || {
-                std::thread::sleep(Duration::from_millis(200));
-                ytdlp("yt-dlp's")
-            },
-        );
+        settle(&found, &info, false, rt.handle(), reading("mine"), || {
+            // yt-dlp answers once MDM's reading has written its answer.
+            until("MDM's reading", &|| {
+                !matches!(*lock(&found), Found::Looking)
+            });
+            ytdlp("yt-dlp's")
+        });
         assert_eq!(title(&found), "mine");
         assert!(!info.pending());
 
         // yt-dlp first: its answer, which MDM's later reading doesn't replace.
         let (found, info) = fresh();
-        settle(
-            &found,
-            &info,
-            false,
-            rt.handle(),
-            reading("mine", 300),
-            || ytdlp("yt-dlp's"),
-        );
+        let (go, ended, mine) = held("mine");
+        settle(&found, &info, false, rt.handle(), mine, || {
+            ytdlp("yt-dlp's")
+        });
         assert_eq!(title(&found), "yt-dlp's");
-        std::thread::sleep(Duration::from_millis(500));
+        go.send(()).unwrap();
+        until("MDM's reading to end", &|| {
+            ended.load(Ordering::SeqCst) && rt.metrics().num_alive_tasks() == 0
+        });
         assert_eq!(title(&found), "yt-dlp's", "stays");
         drop(info);
 
         // yt-dlp failed first: MDM's reading still brings the video.
         let (found, info) = fresh();
-        settle(
-            &found,
-            &info,
-            false,
-            rt.handle(),
-            reading("mine", 200),
-            failed,
-        );
+        let (go, _, mine) = held("mine");
+        settle(&found, &info, false, rt.handle(), mine, || {
+            let answer = failed();
+            go.send(()).unwrap();
+            answer
+        });
         assert_eq!(title(&found), "mine");
         assert!(!info.pending(), "nothing kept: the download looks it up");
 
         // Both fail: yt-dlp's error.
         let (found, info) = fresh();
-        settle(&found, &info, false, rt.handle(), reading("", 100), failed);
+        let (go, _, none) = held("");
+        settle(&found, &info, false, rt.handle(), none, || {
+            let answer = failed();
+            go.send(()).unwrap();
+            answer
+        });
         assert_eq!(title(&found), "failed: yt-dlp failed: no");
         drop(info);
 
-        // A slow playlist server never holds yt-dlp up.
+        // A slow playlist server never holds yt-dlp up: yt-dlp runs and its answer is written
+        // while MDM's reading is still waiting on the server.
         let (found, info) = fresh();
-        let begun = Instant::now();
-        let mut started = None;
-        settle(&found, &info, false, rt.handle(), reading("", 3000), || {
-            started = Some(begun.elapsed());
+        let (go, ended, slow_server) = held("");
+        let mut waited = None;
+        settle(&found, &info, false, rt.handle(), slow_server, || {
+            waited = Some(ended.load(Ordering::SeqCst));
             ytdlp("yt-dlp's")
         });
-        assert!(started.unwrap() < Duration::from_millis(100), "{started:?}");
-        assert!(begun.elapsed() < Duration::from_secs(1));
+        assert_eq!(waited, Some(false), "yt-dlp waited for MDM's reading");
+        assert!(
+            !ended.load(Ordering::SeqCst),
+            "settled only once MDM's reading ended"
+        );
         assert_eq!(title(&found), "yt-dlp's");
+        drop(go);
         drop(info);
     }
 
@@ -1557,7 +1989,7 @@ mod tests {
         answered(&job, STREAM);
         let p = l.pick(&pick(&job.token, 0, None), false, now).unwrap();
         drop(job);
-        let add = video_add(p, &folder, None, true, &de).unwrap();
+        let add = video_add(p, &folder, None, true, &de, Default::default()).unwrap();
         assert_eq!(add.page.as_str(), SRC);
         assert_eq!(
             add.selector, "hls-2500/b[height=720][vcodec^=avc1]/b[height=720]",
@@ -1595,7 +2027,7 @@ mod tests {
             langs: vec!["ja".into()],
             ..Default::default()
         };
-        let add = video_add(p, &folder, None, false, &ja).unwrap();
+        let add = video_add(p, &folder, None, false, &ja, Default::default()).unwrap();
         assert_eq!(add.dest, folder.join("master.mp4"));
         assert_eq!(
             add.selector,
@@ -1619,7 +2051,7 @@ mod tests {
         );
         let p = l.pick(&pick(&job.token, 0, None), false, now).unwrap();
         drop(job);
-        let add = video_add(p, &folder, None, true, &Subs::default()).unwrap();
+        let add = video_add(p, &folder, None, true, &Subs::default(), Default::default()).unwrap();
         assert_eq!(add.dest, folder.join("Its own title.mp4"));
         // Never an address that isn't on the web.
         let job = l
@@ -1632,7 +2064,7 @@ mod tests {
             .unwrap();
         answered(&job, STREAM);
         let p = l.pick(&pick(&job.token, 0, None), false, now).unwrap();
-        assert!(video_add(p, &folder, None, true, &Subs::default()).is_none());
+        assert!(video_add(p, &folder, None, true, &Subs::default(), Default::default()).is_none());
     }
 
     /// What the browser's menu is told of each choice (#755, #801): the height, frame rate,
@@ -1648,7 +2080,7 @@ mod tests {
         let v = mdm_tools::resolve::parse(V.as_bytes()).unwrap();
         let a: Vec<VideoChoice> = mdm_tools::resolve::choices(&v, true)
             .iter()
-            .map(|c| menu_choice(&v, c))
+            .map(|c| menu_choice(&v, c, false))
             .collect();
         let of = |i: usize| {
             let c = &a[i];
@@ -1751,6 +2183,282 @@ mod tests {
             (lookup::FAILED, Some(lookup::NO_CHOICES))
         );
         assert!(none.notice.is_some());
+        // #3108: the look-up failed, yt-dlp having found no format for want of a runtime: the
+        // error with the same note; another failure without it.
+        *lock(&a.found) = Found::Failed(
+            "yt-dlp failed: [youtube] x: Requested format is not available (no supported JavaScript runtime)".into(),
+        );
+        let failed = l.poll(&a.token, now);
+        assert_eq!(failed.state, lookup::FAILED);
+        assert_eq!(
+            failed.notice.map(|n| n.text).as_deref(),
+            Some(crate::videodlg::js_runtime_note())
+        );
+        let mut other = Lookups::default();
+        let b = other
+            .begin(&look(PAGE, None, None), &sent(false, "a=1"), false, now)
+            .unwrap();
+        *lock(&b.found) =
+            Found::Failed("yt-dlp failed: [youtube] x: Requested format is not available".into());
+        let plain = other.poll(&b.token, now);
+        assert_eq!(plain.state, lookup::FAILED);
+        assert!(plain.notice.is_none());
+    }
+
+    /// #2973, #2731: a look-up that failed with words meaning yt-dlp is out of date while MDM
+    /// ran the system's copy tells the browser's video menu so, with its help link; MDM's own
+    /// copy, a missing runtime (which keeps its own note) or a private video doesn't.
+    #[test]
+    fn a_failed_look_up_on_an_outdated_system_ytdlp_says_so_in_the_menu() {
+        let now = Instant::now();
+        let mut sys = Lookups::default();
+        let a = sys
+            .open(
+                &look(PAGE, None, None),
+                &sent(false, "a=1"),
+                Some(false),
+                Some(true),
+                now,
+            )
+            .unwrap();
+        *lock(&a.found) =
+            Found::Failed("yt-dlp failed: [youtube] x: The page needs to be reloaded.".into());
+        let failed = sys.poll(&a.token, now);
+        assert_eq!(failed.state, lookup::FAILED);
+        let notice = failed.notice.expect("the system yt-dlp notice");
+        assert_eq!(notice.text, crate::videodlg::outdated_system_ytdlp_note());
+        assert!(!notice.link.is_empty());
+        assert!(
+            notice.url.starts_with("https://misterdownloadmanager.com/")
+                && notice.url.ends_with("/help/video.html#helper-updates"),
+            "{}",
+            notice.url
+        );
+        // Runtime-missing failure keeps the runtime note even on a system yt-dlp.
+        *lock(&a.found) = Found::Failed(
+            "yt-dlp failed: [youtube] x: Requested format is not available (no supported JavaScript runtime)".into(),
+        );
+        assert_eq!(
+            sys.poll(&a.token, now).notice.map(|n| n.text).as_deref(),
+            Some(crate::videodlg::js_runtime_note())
+        );
+        // A refusal a newer yt-dlp can't help (private video): no notice.
+        *lock(&a.found) = Found::Failed("yt-dlp failed: [youtube] x: Private video.".into());
+        assert!(sys.poll(&a.token, now).notice.is_none());
+        // MDM's own yt-dlp (system_ytdlp = false): no system-copy notice.
+        let mut own = Lookups::default();
+        let b = own
+            .begin(&look(PAGE, None, None), &sent(false, "a=1"), false, now)
+            .unwrap();
+        *lock(&b.found) =
+            Found::Failed("yt-dlp failed: [youtube] x: The page needs to be reloaded.".into());
+        assert!(own.poll(&b.token, now).notice.is_none());
+    }
+
+    /// A shared status of a test's own whose reads wait while `gate` is held, then find
+    /// `found` (no file call).
+    fn gated(
+        gate: &'static Mutex<()>,
+        found: crate::helperstatus::Found,
+    ) -> &'static crate::helperstatus::Shared {
+        Box::leak(Box::new(crate::helperstatus::Shared::new(
+            || Some(PathBuf::from("tools")),
+            move |_| {
+                drop(gate.lock().unwrap_or_else(PoisonError::into_inner));
+                found.clone()
+            },
+            || 1,
+        )))
+    }
+
+    /// Polls look-up `token` until it isn't pending, up to 10 s.
+    fn settled(l: &mut Lookups, token: &str) -> VideoLookupAnswer {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let a = l.poll(token, Instant::now());
+            if a.state != lookup::PENDING {
+                return a;
+            }
+            assert!(Instant::now() < until, "still pending after 10 s");
+            std::thread::sleep(Duration::from_millis(10)); // sleep-ok: polls a look-up's thread, with a deadline
+        }
+    }
+
+    /// A look-up that comes before the first read of the helpers (the browser started MDM for
+    /// it) is answered at once, `pending`, never waiting on the window's thread (the read is held
+    /// back meanwhile: a wait for it here would never end); its own thread waits for them, then
+    /// goes on as they are: no yt-dlp; yt-dlp there, with ffmpeg's merged qualities; none known
+    /// in time.
+    #[test]
+    fn a_look_up_before_the_helpers_are_known_waits_on_its_own_thread() {
+        use crate::helperstatus::Found as HelperFound;
+        // Kept for the look-up threads that outlive the test (yt-dlp's, below).
+        let rt: &'static tokio::runtime::Runtime =
+            Box::leak(Box::new(tokio::runtime::Runtime::new().unwrap()));
+        let ask = look("file:///C:/nothing-here.mp4", None, None);
+        let cmd = sent(false, "");
+
+        // No yt-dlp, said once the first read is in.
+        static NONE: Mutex<()> = Mutex::new(());
+        let gate = NONE.lock().unwrap();
+        let shared = gated(&NONE, HelperFound::default());
+        let mut l = Lookups::default();
+        let helpers = helpers_for(shared.latest(), shared, HELPERS_WAIT).unwrap();
+        let first = l.start(&ask, &cmd, helpers, rt.handle().clone(), Instant::now());
+        assert_eq!(
+            first.state,
+            lookup::PENDING,
+            "answered with the read held back"
+        );
+        let token = first.token.clone().unwrap();
+        assert_eq!(l.poll(&token, Instant::now()).state, lookup::PENDING);
+        assert!(
+            l.share(&ask, &cmd, false, Instant::now()).is_none(),
+            "not shared before its choices are known"
+        );
+        drop(gate);
+        assert_eq!(
+            settled(&mut l, &token),
+            VideoLookupAnswer::failed(lookup::NO_YTDLP, None)
+        );
+        // Known now: answered at once.
+        assert_eq!(
+            helpers_for(shared.latest(), shared, HELPERS_WAIT).err(),
+            Some(Missing::Ytdlp)
+        );
+
+        // yt-dlp there, ffmpeg too: the look-up goes on with them (merged qualities offered),
+        // written before anything is found. (The program isn't there: its thread ends with
+        // yt-dlp's error, later.)
+        static BOTH: Mutex<()> = Mutex::new(());
+        let gate = BOTH.lock().unwrap();
+        let tool = |name: &str| mdm_tools::Installed {
+            version: "1.0".into(),
+            exe: PathBuf::from("C:/no/such/folder").join(name),
+        };
+        let shared = gated(
+            &BOTH,
+            HelperFound {
+                ytdlp: Some(tool("yt-dlp-missing.exe")),
+                ffmpeg: Some(tool("ffmpeg-missing.exe")),
+                ..Default::default()
+            },
+        );
+        let mut l = Lookups::default();
+        let helpers = helpers_for(shared.latest(), shared, HELPERS_WAIT).unwrap();
+        let token = l
+            .start(&ask, &cmd, helpers, rt.handle().clone(), Instant::now())
+            .token
+            .unwrap();
+        let merge = l.searches[&token].merge.clone();
+        assert!(merge.get().is_none(), "not known yet");
+        drop(gate);
+        let until = Instant::now() + Duration::from_secs(10);
+        while merge.get().is_none() {
+            assert!(
+                Instant::now() < until,
+                "the helpers never reached the look-up"
+            );
+            std::thread::sleep(Duration::from_millis(10)); // sleep-ok: polls a look-up's thread, with a deadline
+        }
+        assert_eq!(merge.get(), Some(&true), "ffmpeg's there");
+        assert!(
+            !matches!(&*lock(&l.searches[&token].found), Found::NotLooked(_)),
+            "looked up"
+        );
+
+        // None in time: said so, with what to do.
+        static NEVER: Mutex<()> = Mutex::new(());
+        let _held = NEVER.lock().unwrap();
+        let shared = gated(&NEVER, HelperFound::default());
+        let mut l = Lookups::default();
+        let helpers = helpers_for(shared.latest(), shared, Duration::from_millis(100)).unwrap();
+        let token = l
+            .start(&ask, &cmd, helpers, rt.handle().clone(), Instant::now())
+            .token
+            .unwrap();
+        let late = settled(&mut l, &token);
+        assert_eq!(late, Missing::Late.answer());
+        assert_eq!(
+            (late.reason.as_deref(), late.message),
+            (Some(lookup::ERROR), Some(no_helpers_yet()))
+        );
+    }
+
+    /// The command channel answers the menu's look-ups and the questions about them itself, as
+    /// they arrive, with no window (one sent before the window's first frame waited for it, and
+    /// the browser was told `busy`): a look-up is `pending` with its token at once; while MDM is
+    /// still reading its list (Options' subtitles and language unknown) a found video is
+    /// `pending` too, and `ready` once they are in. A choice, the aria2 RPC's questions and a
+    /// paired device's are the window's.
+    #[test]
+    fn the_command_channel_answers_the_menu_with_no_window() {
+        let rt: &'static tokio::runtime::Runtime =
+            Box::leak(Box::new(tokio::runtime::Runtime::new().unwrap()));
+        let menu = Menu::starting();
+        let lookup_cmd = |address: &str| Command {
+            video_lookup: Some(look(address, Some("A talk"), None)),
+            ..sent(false, "a=1")
+        };
+        // yt-dlp's program isn't there: its thread ends with yt-dlp's error, later.
+        let known = || {
+            Ok(Helpers::Known(Known {
+                exe: PathBuf::from("C:/no/such/folder/yt-dlp-missing.exe"),
+                merge: false,
+                system_ytdlp: false,
+            }))
+        };
+        // On this computer, at a port nothing listens on: nothing is asked of any site.
+        let here = "http://127.0.0.1:9/hls/master.m3u8";
+        let first = answer_here_with(&menu, &lookup_cmd(here), rt.handle(), known).unwrap();
+        let first: VideoLookupAnswer = serde_json::from_str(&first).unwrap();
+        assert_eq!(first.state, lookup::PENDING);
+        assert!(first.token.is_some());
+
+        // A video found while the list is still read: `pending`, then `ready` once it is in.
+        let job = menu
+            .lock()
+            .begin(
+                &look(PAGE, None, None),
+                &sent(false, "b=2"),
+                false,
+                Instant::now(),
+            )
+            .unwrap();
+        answered(&job, STREAM);
+        let poll = Command {
+            video_poll: Some(job.token.clone()),
+            ..Default::default()
+        };
+        let asked = |cmd: &Command| -> VideoLookupAnswer {
+            serde_json::from_str(&answer_here_with(&menu, cmd, rt.handle(), known).unwrap())
+                .unwrap()
+        };
+        assert_eq!(asked(&poll), VideoLookupAnswer::pending(&job.token));
+        menu.lock().set_sub_pref(&Subs::default());
+        assert_eq!(asked(&poll).state, lookup::READY);
+
+        // Not on the web: the window's Download video (as the window answers it).
+        assert_eq!(
+            asked(&lookup_cmd("file:///C:/talk.mp4")),
+            VideoLookupAnswer::of(lookup::USE_WINDOW)
+        );
+        // The window's, in its turn.
+        let choice = Command {
+            video_pick: Some(pick(&job.token, 0, None)),
+            ..Default::default()
+        };
+        assert_eq!(answer_here_with(&menu, &choice, rt.handle(), known), None);
+        let remote = Command {
+            remote: true,
+            ..lookup_cmd(here)
+        };
+        assert_eq!(answer_here_with(&menu, &remote, rt.handle(), known), None);
+        let other = Command {
+            query: Some("list".into()),
+            ..Default::default()
+        };
+        assert_eq!(answer_here_with(&menu, &other, rt.handle(), known), None);
     }
 
     #[test]
@@ -1795,7 +2503,15 @@ mod tests {
                         now,
                     )
                     .unwrap();
-                video_add(picked, &PathBuf::from("Downloads"), None, true, pref).unwrap()
+                video_add(
+                    picked,
+                    &PathBuf::from("Downloads"),
+                    None,
+                    true,
+                    pref,
+                    Default::default(),
+                )
+                .unwrap()
             };
 
         let add = pick_sub(Some("ext:0"), Some(false), &Subs::default(), 1);
