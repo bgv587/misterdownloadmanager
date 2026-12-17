@@ -209,6 +209,30 @@ pub(crate) fn second_look(at: &Url) -> Option<Url> {
     gdrive::second_look(at)
 }
 
+/// `at` is a SharePoint file gateway: `…/_layouts/15/download.aspx`,
+/// `…/_layouts/15/DownloadDocument.aspx`, or a site's `.aspx` / `.ashx` whose query names a file
+/// (`UniqueId`, `SourceUrl`, `download`). The browser's signed-in session downloads the file
+/// there; a web page answering instead is the sign-in wall or an error, never the file.
+pub(crate) fn sharepoint_download(at: &Url) -> bool {
+    let host = at.host_str().unwrap_or("").to_ascii_lowercase();
+    if host != "sharepoint.com" && !host.ends_with(".sharepoint.com") {
+        return false;
+    }
+    let path = at.path().to_ascii_lowercase();
+    if path.contains("/_layouts/15/")
+        && (path.ends_with("/download.aspx") || path.ends_with("/downloaddocument.aspx"))
+    {
+        return true;
+    }
+    (path.ends_with(".aspx") || path.ends_with(".ashx"))
+        && at.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "uniqueid" | "sourceurl" | "download"
+            )
+        })
+}
+
 /// `at` is a site's address for a file: a web page from it without a file name is the site
 /// talking, never the file (it is an error, not saved).
 pub(crate) fn expects_file(at: &Url) -> bool {
@@ -216,6 +240,7 @@ pub(crate) fn expects_file(at: &Url) -> bool {
         || mediafire::expects_file(at)
         || rapidgator::expects_file(at)
         || lulustream::expects_file(at)
+        || sharepoint_download(at)
 }
 
 #[cfg(test)]

@@ -48,7 +48,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-        run: cargo build --release -p mdm-app --no-default-features
+        run: cargo build --release -p mdm-app -p mdm-nmhost --no-default-features
 
       - name: Smoke test
         shell: pwsh
@@ -56,10 +56,18 @@ jobs:
           $p = Start-Process -FilePath "target\release\misterdownloadmanager.exe" -ArgumentList "--self-check" -NoNewWindow -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "self-check failed with exit code $($p.ExitCode)" }
 
+      - name: Pack the browser extension
+        shell: pwsh
+        run: ./tools/extension/pack.ps1
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mdm-hf-mirror-windows-x64
-          path: target/release/misterdownloadmanager.exe
+          path: |
+            target/release/misterdownloadmanager.exe
+            target/release/misterdownloadmanager-nmhost.exe
+            target/extension/mdm-chromium.zip
+            target/extension/mdm-firefox.xpi
           if-no-files-found: error
 
       - name: Publish latest release
@@ -71,36 +79,63 @@ jobs:
           $version = (python tools/release/version.py get).Trim()
           $tag = "hf-mirror-latest"
           $assetName = "MDM-hf-mirror-win64.exe"
+          $nmhostName = "misterdownloadmanager-nmhost.exe"
+          $fullZip = "MDM-hf-mirror-win64-full.zip"
           $exe = "target/release/misterdownloadmanager.exe"
+          $nmhost = "target/release/misterdownloadmanager-nmhost.exe"
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           $commit = (git rev-parse --short HEAD)
           $title = "$version - Hugging Face mirror (Windows x64)"
+          $extChrome = "MDM-hf-mirror-extension-chromium.zip"
+          $extFirefox = "MDM-hf-mirror-extension-firefox.xpi"
           $notes = @"
           Fork of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager), rebuilt from upstream with the Hugging Face mirror changes.
 
           **Version:** $version (commit $commit)
-          **Download:** ``$assetName`` (Windows x64, portable, unsigned: More info -> Run anyway).
-          **SHA-256:** ``$sha``
+          **Recommended download:** ``$fullZip`` — unzip it: ``misterdownloadmanager.exe``, ``misterdownloadmanager-nmhost.exe`` (keep beside it, for browser capture) and the browser extension.
+          **Single exe:** ``$assetName`` (Windows x64, portable, unsigned: More info -> Run anyway). For browser capture put ``$nmhostName`` beside it.
+          **SHA-256 (exe):** ``$sha``
+          **Browser extension:** ``$extChrome`` (Chrome / Edge / Brave / Cent Browser: unzip, then Load unpacked) or ``$extFirefox`` (Firefox).
 
           **Hugging Face mirror**
           - Options -> Sites Logins -> Hugging Face mirror...: Automatic (every mirror that serves the same file, the default), hf-mirror.net, hf-mirror.com, aifasthub.com, or Direct.
           - Files of huggingface.co / hf.co take parts from the mirror beside the site's own address; a mirror is used only once its size and sample bytes match, and it gets no cookie, login or Hugging Face token (gated repositories need Direct).
           - The choice takes effect the next time a download starts.
 
-          Built with ``cargo build --release -p mdm-app --no-default-features`` (the browser-like connection is left out). Not signed; GPL-3.0-or-later as upstream.
+          **SharePoint downloads (same fix as HDM)**
+          - A signed-in SharePoint ``download.aspx`` / ``download.aspx?UniqueId=...`` link is taken over in the browser by the extension, with the browser's session cookies (including the source page's host cookies) sent with the download.
+          - Pasting a protected SharePoint link into Add URL has no browser session: MDM now reports the sign-in page instead of saving an HTML page as the file. Open it in the browser so the extension can hand it over.
+
+          Built with ``cargo build --release -p mdm-app -p mdm-nmhost --no-default-features`` (the browser-like connection is left out). Not signed; GPL-3.0-or-later as upstream.
           "@
           Set-Content -Path notes.md -Value $notes -Encoding utf8
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item $exe "dist\$assetName" -Force
+          Copy-Item $nmhost "dist\$nmhostName" -Force
+          Copy-Item "target/extension/mdm-chromium.zip" "dist\$extChrome" -Force
+          Copy-Item "target/extension/mdm-firefox.xpi" "dist\$extFirefox" -Force
+          $stage = "dist\full"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "dist\$assetName" (Join-Path $stage "misterdownloadmanager.exe")
+          Copy-Item "dist\$nmhostName" (Join-Path $stage $nmhostName)
+          Copy-Item "dist\$extChrome" (Join-Path $stage $extChrome)
+          Copy-Item "dist\$extFirefox" (Join-Path $stage $extFirefox)
+          $fullZipPath = "dist\$fullZip"
+          if (Test-Path $fullZipPath) { Remove-Item $fullZipPath -Force }
+          Compress-Archive -Path "$stage\*" -DestinationPath $fullZipPath
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f $tag
           git push -f origin "refs/tags/$tag"
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $assets = @($assetName, $nmhostName, $fullZip, $extChrome, $extFirefox)
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file notes.md --latest
-            gh release delete-asset $tag $assetName --repo $env:GITHUB_REPOSITORY -y 2>$null
-            gh release upload $tag "dist\$assetName" --repo $env:GITHUB_REPOSITORY --clobber
+            foreach ($name in $assets) {
+              gh release delete-asset $tag $name --repo $env:GITHUB_REPOSITORY -y 2>$null
+            }
+            gh release upload $tag "dist\$assetName" "dist\$nmhostName" "dist\$fullZip" "dist\$extChrome" "dist\$extFirefox" --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag "dist\$assetName" --repo $env:GITHUB_REPOSITORY --title $title --notes-file notes.md --latest
+            gh release create $tag "dist\$assetName" "dist\$nmhostName" "dist\$fullZip" "dist\$extChrome" "dist\$extFirefox" --repo $env:GITHUB_REPOSITORY --title $title --notes-file notes.md --latest
           }

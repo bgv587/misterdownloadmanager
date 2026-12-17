@@ -2476,6 +2476,15 @@ function untyped(name) {
   const ext = splitExtension(name)[1].toLowerCase();
   return !ext || SCRIPT_EXTENSIONS.includes(ext) || PAGE_EXTENSIONS.includes(ext);
 }
+// SharePoint's download gateways: a signed-in session (FedAuth and friends, which the browser
+// keeps) downloads the file from a script address with no file type of its own. Capture them
+// whatever their extension, as the browser would download them.
+const SHAREPOINT_DOWNLOAD_RE = /^https?:\/\/[^/?#]*\.sharepoint\.com\/(?:[^?#]*\/)?_layouts\/15\/(?:download|DownloadDocument)\.aspx(?:[?#]|$)/i;
+const SHAREPOINT_QUERY_RE = /^https?:\/\/[^/?#]*\.sharepoint\.com\/[^?#]*\.(?:aspx|ashx)\?.*\b(?:UniqueId|SourceUrl|download)=/i;
+function isSharePointDownload(url) {
+  const s = String(url || "");
+  return SHAREPOINT_DOWNLOAD_RE.test(s) || SHAREPOINT_QUERY_RE.test(s);
+}
 // A name that says nothing of the file, for the tab's title to replace: a script's, none (a bare
 // id, `videoplayback`), or a long hash (#345).
 function meansNothing(name) {
@@ -2726,8 +2735,12 @@ const JAR_HOSTS_MAX = 12;
 // belongs to, never one host's to another. Each cookie once.
 async function fileCookies(urls, ctx, pages) {
   const web = [...new Set(urls.filter((u) => typeof u === "string" && /^https?:\/\//i.test(u)))];
+  // The page it was started from (and its Referer's host) often keeps the site's session cookie
+  // when the download's own address doesn't (SharePoint's FedAuth, refreshed while the file
+  // starts): its cookies join the jar, each sent only to the host it belongs to.
+  const sites = pages.filter((p) => typeof p === "string" && /^https?:\/\//i.test(p));
   const hosts = new Set();
-  const asked = web.filter((u) => {
+  const asked = [...web, ...sites].filter((u) => {
     let host = "";
     try {
       host = new URL(u).host;
@@ -2738,7 +2751,6 @@ async function fileCookies(urls, ctx, pages) {
     hosts.add(host);
     return true;
   });
-  const sites = pages.filter((p) => typeof p === "string" && /^https?:\/\//i.test(p));
   const seen = new Set();
   const cookieJar = [];
   for (const url of asked) {
@@ -3267,8 +3279,9 @@ async function candidate(item, url, clicked = false) {
   if (!r.capture) return left(r.captureOff || "browser");
   const by = excludedBy(r, first) || excludedBy(r, url) || (pageListed(r, item.referrer) ? "site" : "");
   if (by) return left(by);
+  const sp = isSharePointDownload(url) || isSharePointDownload(first);
   const type = extensionOf(name);
-  if (!type || !typePatterns(r.types).some((p) => p.test(type))) return left("file-type");
+  if (!sp && (!type || !typePatterns(r.types).some((p) => p.test(type)))) return left("file-type");
   // The app's Torrent settings leave torrents to the browser (its own torrent client, #1058).
   if (r.torrents === false && isTorrent(name, [first, url], item.mime)) return left("torrents");
   // Smaller than Options' minimum (when the browser knows the size already).

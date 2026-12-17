@@ -267,7 +267,7 @@ impl CaptureRules {
         if let Some(off) = self.capture_off(browser) {
             return Err(off);
         }
-        if !self.auto_type(file_name) {
+        if !self.auto_type(file_name) && !is_sharepoint_download(url) {
             return Err(Declined::FileType);
         }
         if !self.takes_torrents() && is_torrent(url, file_name, None) {
@@ -310,6 +310,41 @@ pub fn site_listed(sites: &str, host: &str) -> bool {
 fn is_web(address: &str) -> bool {
     let lower = address.trim_start().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// A SharePoint download gateway: `https://<site>.sharepoint.com/…/_layouts/15/download.aspx`
+/// (or `DownloadDocument.aspx`), or any `.aspx` / `.ashx` of the site whose query names a file
+/// (`UniqueId`, `SourceUrl`, `download`). The browser downloads the file with its signed-in
+/// session; the address names a script, not the file's type, so Options → File types doesn't
+/// hold it back (the mirror of what the extension does before it hands the download over).
+pub fn is_sharepoint_download(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let Some((authority, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let host = authority.split(':').next().unwrap_or("");
+    if host != "sharepoint.com" && !host.ends_with(".sharepoint.com") {
+        return false;
+    }
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let path = format!("/{}", path.split('#').next().unwrap_or(path));
+    let query = query.split('#').next().unwrap_or(query);
+    if path.contains("/_layouts/15/")
+        && (path.ends_with("/download.aspx") || path.ends_with("/downloaddocument.aspx"))
+    {
+        return true;
+    }
+    (path.ends_with(".aspx") || path.ends_with(".ashx"))
+        && query.split('&').any(|part| {
+            let key = part.split('=').next().unwrap_or("").trim();
+            key == "uniqueid" || key == "sourceurl" || key == "download"
+        })
 }
 
 impl CaptureRules {
@@ -871,6 +906,50 @@ mod tests {
         r.capture_min_kb = 100;
         assert!(r.too_small(Some(15 * 1024)));
         assert!(!r.too_small(Some(100 * 1024)) && !r.too_small(None) && !r.too_small(Some(0)));
+    }
+
+    #[test]
+    fn sharepoint_download_gateways_are_taken_whatever_their_type() {
+        for url in [
+            "https://hilton.sharepoint.com/sites/TS_CCEA/_layouts/15/download.aspx?UniqueId=b7d6d89e%2D933c%2D4404%2Da7bb%2De9e90f5d21e9",
+            "https://a.sharepoint.com/personal/me/_layouts/15/DownloadDocument.aspx?SourceUrl=%2Fsites%2Fx%2Fa.pdf",
+            "https://a.sharepoint.com/sites/x/page.aspx?UniqueId=1",
+        ] {
+            assert!(is_sharepoint_download(url), "{url}");
+        }
+        for url in [
+            "https://example.test/_layouts/15/download.aspx?UniqueId=1",
+            "https://a.sharepoint.com/sites/x/page.aspx",
+            "https://a.sharepoint.com.evil.test/x/_layouts/15/download.aspx",
+            "http://sharepoint.com.evil.test/_layouts/15/download.aspx",
+            "https://a.sharepoint.com/sites/x/a.txt",
+        ] {
+            assert!(!is_sharepoint_download(url), "{url}");
+        }
+        let r = CaptureRules::default();
+        assert_eq!(
+            r.accepts(
+                "https://hilton.sharepoint.com/sites/TS_CCEA/_layouts/15/download.aspx?UniqueId=1",
+                "download.aspx",
+                CHROME,
+                Some("https://hilton.sharepoint.com/sites/TS_CCEA/"),
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            r.accepts(
+                "https://a.sharepoint.com/sites/x/_layouts/15/download.aspx?UniqueId=1",
+                "download.aspx",
+                CHROME,
+                None,
+            ),
+            Ok(())
+        );
+        // Other scripts of a site still follow Options → File types.
+        assert_eq!(
+            r.accepts("https://a.test/page.aspx?x=1", "page.aspx", CHROME, None),
+            Err(Declined::FileType)
+        );
     }
 
     #[test]

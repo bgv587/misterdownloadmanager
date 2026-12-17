@@ -8179,6 +8179,10 @@ fn expects_other_file(
     name: Option<&str>,
     url: &Url,
 ) -> bool {
+    // SharePoint's download gateway answers the file, or the sign-in page in its place.
+    if crate::sites::sharepoint_download(url) {
+        return true;
+    }
     if let Some(t) = expected_type.map(str::trim).filter(|t| !t.is_empty()) {
         return !is_web_page_type(t);
     }
@@ -8370,6 +8374,30 @@ mod web_page_tests {
             Some("big.html"),
             &link
         ));
+    }
+
+    /// SharePoint's gateway answers the file or the sign-in page: a page without the server's
+    /// file name is never saved as the file, whatever type the browser or the address suggests.
+    #[test]
+    fn a_sharepoint_download_gateway_expects_a_file() {
+        let gateway = url(
+            "https://hilton.sharepoint.com/sites/TS_CCEA/_layouts/15/download.aspx?UniqueId=b7d6d89e%2D933c%2D4404%2Da7bb%2De9e90f5d21e9",
+        );
+        assert!(crate::sites::sharepoint_download(&gateway));
+        assert!(expects_other_file(None, None, Some("download.aspx"), &gateway));
+        assert!(expects_other_file(
+            Some("text/html; charset=utf-8"),
+            None,
+            None,
+            &gateway
+        ));
+        for other in [
+            "https://example.test/_layouts/15/download.aspx?UniqueId=1",
+            "https://hilton.sharepoint.com/sites/TS_CCEA/page.aspx",
+            "https://hilton.sharepoint.com/sites/TS_CCEA/_layouts/15/download.aspx.evil",
+        ] {
+            assert!(!expects_other_file(None, None, None, &url(other)), "{other}");
+        }
     }
 
     /// #701: the kinds of file whose bytes never start as a page's, by name, else by type.
