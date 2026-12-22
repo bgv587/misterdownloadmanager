@@ -77,13 +77,12 @@ jobs:
               [ -z "$f" ] && continue
               if git cat-file -e "upstream/main:$f" 2>/dev/null; then
                 if git cat-file -e "HEAD:$f" 2>/dev/null; then
-                  git checkout --ours -- "$f" && git add -- "$f"
+                  git checkout HEAD -- "$f" && git add -- "$f"
                 else
                   git checkout upstream/main -- "$f"
                 fi
               else
                 git rm -f --ignore-unmatch -- "$f" >/dev/null
-                git add -A -- "$f"
               fi
             done
             git commit --no-edit
