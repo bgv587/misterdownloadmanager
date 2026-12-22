@@ -48,6 +48,8 @@ jobs:
       - name: Sync with upstream
         id: sync
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -56,8 +58,9 @@ jobs:
           git fetch upstream main:refs/remotes/upstream/main
           git fetch origin main:refs/remotes/origin/main
 
-          # Fork's main is a plain copy of upstream's main.
-          git push origin "refs/remotes/upstream/main:refs/heads/main" --force
+          # Fork's main tracks upstream's, best effort: the API fast-forwards it over workflow
+          # files, which a plain git push with GITHUB_TOKEN isn't allowed to touch.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=main >/dev/null 2>&1 || true
 
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "hf-mirror is already up to date with upstream"
@@ -67,7 +70,14 @@ jobs:
 
           # Merge; on a conflict keep this fork's side (the Hugging Face feature). The changelog is
           # upstream's again and the catalogs are regenerated from the merged code below.
+          before=$(git rev-parse HEAD)
           git merge --no-edit -X ours upstream/main
+          # Keep this fork's own workflow files: GITHUB_TOKEN may not push changes to
+          # .github/workflows, and upstream's workflows are disabled on this fork anyway.
+          rm -rf .github/workflows
+          git checkout "$before" -- .github/workflows
+          git add -A .github/workflows
+          git commit --amend --no-edit
           git checkout upstream/main -- CHANGELOG.md
 
           python3 -m pip install --quiet --break-system-packages babel || true
