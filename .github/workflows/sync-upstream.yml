@@ -68,10 +68,26 @@ jobs:
             exit 0
           fi
 
-          # Merge; on a conflict keep this fork's side (the Hugging Face feature). The changelog is
-          # upstream's again and the catalogs are regenerated from the merged code below.
+          # Merge; on a conflict keep this fork's side (the Hugging Face feature). -X ours settles
+          # content conflicts; files upstream deleted while this fork changed them (the old i18n
+          # PO catalogs) stay as modify/delete conflicts: accept upstream's deletion there.
           before=$(git rev-parse HEAD)
-          git merge --no-edit -X ours upstream/main
+          if ! git merge --no-edit -X ours upstream/main; then
+            git ls-files -u | cut -f2- | sort -u | while read -r f; do
+              [ -z "$f" ] && continue
+              if git cat-file -e "upstream/main:$f" 2>/dev/null; then
+                if git cat-file -e "HEAD:$f" 2>/dev/null; then
+                  git checkout --ours -- "$f" && git add -- "$f"
+                else
+                  git checkout upstream/main -- "$f"
+                fi
+              else
+                git rm -f --ignore-unmatch -- "$f" >/dev/null
+                git add -A -- "$f"
+              fi
+            done
+            git commit --no-edit
+          fi
           # Keep this fork's own workflow files: GITHUB_TOKEN may not push changes to
           # .github/workflows, and upstream's workflows are disabled on this fork anyway.
           rm -rf .github/workflows
