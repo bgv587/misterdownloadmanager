@@ -5,8 +5,9 @@ name: sync-upstream
 # is built and published by build-exe.yml.
 on:
   schedule:
-    # Every day at 03:23 UTC (11:23 China time).
+    # Twice a day (UTC); GitHub may delay a scheduled run, so the second one is a safety net.
     - cron: "23 3 * * *"
+    - cron: "23 15 * * *"
   workflow_dispatch:
 
 permissions:
@@ -25,6 +26,24 @@ jobs:
         with:
           ref: hf-mirror
           fetch-depth: 0
+
+      # Upstream ships ~28 workflows (CI, website, scheduled bots...). On a fork they would all
+      # run too and use up the fork's Actions allowance, which makes GitHub stop workflows on the
+      # fork ("due to the scale of GitHub Actions usage"). Keep only the two this fork needs.
+      - name: Keep only this fork's own workflows active
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] | select(.path != ".github/workflows/sync-upstream.yml" and .path != ".github/workflows/build-exe.yml") | .path' |
+          while read -r path; do
+            [ -z "$path" ] && continue
+            name="${path#.github/workflows/}"
+            echo "Disabling upstream workflow $name"
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$name/disable" >/dev/null || true
+          done
 
       - name: Sync with upstream
         id: sync
