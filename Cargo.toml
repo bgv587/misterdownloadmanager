@@ -2,10 +2,10 @@
 resolver = "3"
 members = ["crates/*"]
 # The fuzz targets are a workspace of their own (nightly, libFuzzer): see fuzz/Cargo.toml.
-exclude = ["fuzz"]
+exclude = ["fuzz", "third_party"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-or-later"
@@ -317,6 +317,10 @@ overflow-checks = false
 # reads its few texels without copying the atlas (crate::pixels).
 # craft-libs can take the same commits to share one egui again.
 [patch.crates-io]
+# minidumper 0.11.0 (the crash monitor's server) as published, with one change (third_party/
+# minidumper, its Cargo.toml says which): it waits for the app's messages instead of waking every
+# 10 ms to look, about a hundred times a second for as long as MDM runs (#3542).
+minidumper = { path = "third_party/minidumper" }
 # Windows 7's build (docs/windows-7.md): windows-link, through which windows-rs (windows-core,
 # windows-result...) names each function's DLL, with one change that acts on Rust's win7 targets
 # only: what it links from Windows 8's combase.dll comes from ole32.dll, which Windows 7 has.
@@ -386,6 +390,16 @@ egui_glow = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5
 egui-wgpu = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
 egui_extras = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
 eframe = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
+# AccessKit's Android adapter 0.9.1 (the accesskit_android-v0.9.1 release commit) with one change,
+# from the owner's fork (branch mdm-android8-classloader): the class it adds to the app's views
+# for screen readers is loaded with the system class loader as its parent instead of none, which
+# Android 8 and 9 need to find the framework class it extends; without it the app stopped as it
+# started there (#2736, discussion #3281; AccessKit/accesskit#880). The adapter's own crates come
+# from the same commit (accesskit 0.25.2, accesskit_consumer 0.39.2, unchanged), so there is one
+# copy of each. Back to crates.io once a release loads it so.
+accesskit = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
+accesskit_consumer = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
+accesskit_android = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
 # winit: storytold's craft fork at a517b38 with one change, from the owner's fork (branch
 # fix/windows-taskbar-created-reentrancy, proposed to storytold/winit's craft/0.30.13): on
 # Windows, `TaskbarCreated` no longer holds the window-state lock across Explorer's COM call,

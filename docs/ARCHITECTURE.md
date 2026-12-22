@@ -38,8 +38,9 @@ Download
  ├─ probe()              size, resumable?, validators (ETag / Last-Modified), file name
  ├─ Planner (pure)       segment table: equal parts for the first connections (a resume on
  │                       more connections cuts what is left into equal parts too), then, when
- │                       a connection is free, the largest remaining part is split in half
- │                       (unless its connection finishes it within ~4 first-byte times), or,
+ │                       a connection is free, the part that would finish last is split by
+ │                       speed so both end together (unless its connection finishes it within
+ │                       ~4 first-byte times), or,
  │                       with nothing to split, a quiet connection's last part is taken over
  │                       (planner.rs, tested by random simulation)
  ├─ Worker × N           one HTTP/1.1 connection each, reused across segments; ones far
@@ -303,6 +304,8 @@ phone ──HTTPS (paired token)──► mdm-remote ──ipc::Sink──► ap
 `--headless` (`headless.rs`, #157) runs the same `App` without eframe: a loop calls its
 `tick` (what `logic` runs at every frame) on a bare `egui::Context`, woken by the command
 channel, and never its `ui`; commands are added as the remote control adds them (no window).
+The browser's quality menu is answered as beside a window, and a video's page sent without a
+quality is added at its best one (`App::add_video_page`).
 The `Dockerfile` and `docker/` (Compose, Unraid's template) run it on a server
 ([server.md](server.md)).
 

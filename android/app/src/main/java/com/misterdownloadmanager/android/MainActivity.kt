@@ -29,6 +29,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.google.androidgamesdk.GameActivity
+import com.google.androidgamesdk.gametextinput.State
 import java.io.File
 
 /**
@@ -81,6 +82,13 @@ class MainActivity : GameActivity() {
             Startup.fromActivityFailure(t)
             return
         }
+        // The keyboard's text, empty, before the app reads it: GameActivity's text input holds
+        // no text at all (a null pointer, not an empty one) until the keyboard first sends one,
+        // and the app reads it every frame a text box has the keys. android-activity makes a
+        // slice of that pointer, which debug builds stop on (Rust's precondition check) and
+        // release builds read as undefined behaviour; a hardware keyboard, which sends no text
+        // state, left it so for good (#2736).
+        stateChanged(State("", 0, 0, -1, -1), false)
         Startup.reached(StartupMachine.State.ENGINE_STARTING)
         keepLaunchScreen()
         // The keystore, alarms, locks and the downloads' service, for the app (libmdm.so).
@@ -405,9 +413,10 @@ class MainActivity : GameActivity() {
                 return
             }
             intent?.getStringExtra(TEST_DOWNLOAD)?.let {
-                // The browser's every icon on one page, for the review of their pictures.
-                if (it == "show:browser-icons") {
-                    startActivity(Intent(this, BrowserActivity::class.java).putExtra(Browser.EXTRA_SHOW, "icons"))
+                // The browser's every icon on one page, for the review of their pictures; its
+                // settings page as Settings → Browser opens it (the smoke test: no page under it).
+                if (it == "show:browser-icons" || it == "show:browser-settings") {
+                    startActivity(Intent(this, BrowserActivity::class.java).putExtra(Browser.EXTRA_SHOW, it.removePrefix("show:browser-")))
                     return
                 }
                 nativeTestDownload(it)
@@ -524,12 +533,15 @@ class MainActivity : GameActivity() {
 
     /**
      * The app's first frame is drawn ([Platform]'s `ready`, and libmdm.so's own report): the
-     * launch screen goes, or the error screen it replaced does.
+     * launch screen goes, or the error screen it replaced does. Two seconds later, out of the
+     * launch's way, the part of WebView's start that needs no main thread runs in the background
+     * (BrowserStart), so the browser's first page waits less.
      */
     fun firstFrame() {
         runOnUiThread {
             Startup.firstFrame()
             findViewById<View>(android.R.id.content)?.invalidate()
+            window.decorView.postDelayed({ BrowserStart.prepare(applicationContext) }, 2000)
         }
     }
 

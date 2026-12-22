@@ -887,9 +887,11 @@ async function pausedSiteOf(url) {
 }
 
 // Whether a download is on a paused site: its address, the one it started from, or its page's.
-async function onPausedSite(item, url) {
+async function onPausedSite(item, first, url, page) {
   if ((await readPausedSites()).size === 0) return false;
-  for (const u of [url, firstUrl(item), item.referrer, item.page]) if (u && (await pausedSiteOf(u))) return true;
+  // The download's referrer and its page both count, as before; `page` adds the browser's
+  // source when the link hid its referrer.
+  for (const u of [url, first, item.referrer, item.page, page]) if (u && (await pausedSiteOf(u))) return true;
   return false;
 }
 
@@ -948,7 +950,7 @@ ext.tabs.onRemoved.addListener((id) => {
 
 // ---- the rules: Options in the app, kept here between the browser's stops ------------------
 
-// {types, capture, captureOff, excludedSites, excludedAddresses, opened, minKb, torrents, magnets, at};
+// {types, capture, captureOff, excludedSites, excludedAddresses, opened, minKb, torrents, magnets, guessed, at};
 // null until first asked. `captureOff`: why `capture` is false (a host before #208 doesn't say).
 // `torrents`: false while the app's Torrent settings leave .torrent files to the browser (#1058;
 // a host before it doesn't say, and takes them as listed). `magnets`: false while they leave
@@ -992,7 +994,8 @@ async function askRules() {
   // No MDM on this computer, another one chosen: the app's default file types (the browser
   // keeps the files it would open).
   if (await remoteTarget()) {
-    rules = { types: DEFAULT_TYPES, capture: true, excludedSites: "", excludedAddresses: [], opened: false, minKb: 0, torrents: true, magnets: true, at: Date.now() };
+    // `guessed`: no MDM said them (the media list keeps its own floor, `listedFrom`).
+    rules = { types: DEFAULT_TYPES, capture: true, excludedSites: "", excludedAddresses: [], opened: false, minKb: 0, torrents: true, magnets: true, guessed: true, at: Date.now() };
     // Kept as the app's are: Safari's page.js holds links by the stored copy.
     await ext.storage.local.set({ rules });
     return rules;
@@ -1188,6 +1191,19 @@ const PAGE_LOADS = ["main_frame", "sub_frame", "object"];
 // only the host's home, its download coming from another of its servers).
 const startedFrom = new Map();
 
+// A link can suppress the Referer header. For site rules only, use the initiating
+// page the browser identified, never a guess from the active tab or a new Referer.
+function pageForSiteRules(item, first, url) {
+  if (item.referrer || item.page) return item.referrer || item.page;
+  for (const u of [first, url]) {
+    const seen = startedFrom.get(u);
+    if (seen && Date.now() - seen.at < 120000 && seen.source && seen.source.incognito === Boolean(item.incognito)) {
+      return seen.source.url;
+    }
+  }
+  return "";
+}
+
 // The web page tab `tabId` shows, else (a tab just opened for a link, still blank) the one of the
 // tab that opened it; null when neither shows one (`pageOf` checks it isn't the file itself).
 async function tabPage(tabId) {
@@ -1210,13 +1226,22 @@ if (ext.webRequest) {
   ext.webRequest.onBeforeRequest.addListener(
     (d) => {
       forget(startedFrom, 120000);
-      if (!startedFrom.has(d.url)) {
+      // The downloads API gives us URLs, not webRequest ids. A new request for the
+      // same URL must not inherit the previous page, form or redirect. Redirects
+      // within this request keep their id, including a POST followed by a 303.
+      const previous = startedFrom.get(d.url);
+      if (!previous || previous.id !== d.requestId) {
+        posts.delete(d.url);
+        if (redirected.get(d.url)?.id !== d.requestId) redirected.delete(d.url);
         const page = d.originUrl || d.documentUrl || "";
-        const seen = { page, tabId: d.tabId, at: Date.now() };
+        const seen = { id: d.requestId, page, tabId: d.tabId, at: Date.now() };
         // No page named (Chromium): its tab's, now, before the load can close or leave it.
         if (!page && d.tabId >= 0) seen.tab = tabPage(d.tabId);
         startedFrom.set(d.url, seen);
       }
+      // Refresh even when another page links to the same file.
+      const source = d.originUrl || d.documentUrl || d.initiator;
+      startedFrom.get(d.url).source = source ? { url: source, incognito: Boolean(d.incognito) } : null;
       if (d.method !== "POST") return;
       forget(posts, 120000);
       posts.set(d.url, { ...formBody(d), at: Date.now(), id: d.requestId });
@@ -1270,7 +1295,7 @@ if (ext.webRequest && ext.webRequest.onBeforeRedirect) {
       const before = redirected.get(d.url) || {};
       const first = before.from || d.url;
       const hops = before.from ? [...(before.hops || []), d.url].slice(-HOPS_MAX) : [];
-      redirected.set(d.redirectUrl, { from: first, hops, at: Date.now() });
+      redirected.set(d.redirectUrl, { id: d.requestId, from: first, hops, at: Date.now() });
     },
     { urls: ["<all_urls>"], types: PAGE_LOADS },
   );
@@ -1389,7 +1414,9 @@ const MEDIA_TABS = 50;
 const URL_MAX = 8192;
 // A player's own fetch of a whole file is listed from this size (smaller ones are pieces).
 const FETCHED_MIN = 1 << 20;
-// Less than this of a single file, played by the page itself: a page's sound effect (mediaKind).
+// Less than this of a single file, played by the page itself: a page's sound effect (a click, a
+// voice-search chime: 6 kB on YouTube in Edge), never the button's (`pageSound`). The list shows
+// such files from MDM's own minimum instead once MDM has said it (`listedFrom`, #3572).
 const SOUND_MIN = 64 << 10;
 const MANIFEST = /\.(m3u8|mpd)(?:[?#]|$)/i;
 const SEGMENT_TYPE = /^(video\/mp2t|video\/iso\.segment|audio\/iso\.segment)$/;
@@ -1477,10 +1504,7 @@ function mediaKind(d) {
     const len = Number(headerOf(d, "content-length"));
     return len > MANIFEST_MAX ? null : { kind: "maybe", mime, size: 0 };
   }
-  // A page's own short sound (a click, a voice-search chime: 6 kB on YouTube in Edge), not media
-  // anyone came for: the list would show nothing else on a page whose video is streamed.
   const whole = Number(headerOf(d, "content-length"));
-  if (d.type === "media" && whole > 0 && whole < SOUND_MIN) return null;
   const typed = /^(video|audio)\//.test(mime) || mime === "application/ogg";
   const untyped = !mime || /^(application|binary)\/octet-stream$/.test(mime);
   if (!typed && !(ext && untyped)) return null;
@@ -1506,7 +1530,25 @@ function mediaKind(d) {
     if (d.statusCode === 200 && !range && !sliced && size >= SOUND_MIN && mime.startsWith("audio/")) return { kind: "audio", mime, size, ranged: true };
     return null;
   }
-  return { kind: audio ? "audio" : "video", mime, size };
+  // A file a page's <audio> or <video> played: its length (the whole file's, else this answer's),
+  // which the list holds against MDM's minimum (`listedFrom`, #3572).
+  const played = d.type === "media" ? size || (whole > 0 ? whole : 0) : 0;
+  return { kind: audio ? "audio" : "video", mime, size, ...(played ? { played } : {}) };
+}
+
+// A page's own short sound (`SOUND_MIN`): listed as MDM's minimum says, never offered by the
+// button as what the tab played (a chime is no video's sound).
+const pageSound = (it) => it.played > 0 && it.played < SOUND_MIN;
+
+// From what length the list shows a file a page's <audio> or <video> played (#3572): MDM's
+// Options → File types → "Don't take files smaller than", even 0, once MDM has said it;
+// SOUND_MIN while it hasn't (not installed, not reached yet, or another computer's MDM chosen,
+// whose minimum isn't known here), so a page's clicks and chimes stay out.
+async function listedFrom() {
+  // Another MDM chosen: rules stored before it (no `guessed` yet) aren't its own either.
+  if (await remoteTarget()) return SOUND_MIN;
+  const r = await currentRules().catch(() => null);
+  return r && !r.guessed ? Math.max(0, Number(r.minKb) || 0) * 1024 : SOUND_MIN;
 }
 
 const isStream = (it) => it.kind === "hls" || it.kind === "dash";
@@ -1518,12 +1560,35 @@ function folderOf(url) {
   return /^https?:\/\/[^/]+\/.+/i.test(dir) ? dir : null;
 }
 
+// A tab's list over MEDIA_MAX, cut in place: a page's own short sounds go first, the oldest first
+// (#3572: 60 pronunciations played on a dictionary's page never push its video out); then the
+// oldest of the rest, but each frame's first stream stays (the button sends it).
+function capMedia(items) {
+  while (items.length > MEDIA_MAX) {
+    let i = items.findIndex(pageSound);
+    if (i < 0) {
+      const firsts = new Set();
+      i = items.findIndex((it) => {
+        if (!isStream(it) || firsts.has(it.frameId)) return true;
+        firsts.add(it.frameId);
+        return false;
+      });
+    }
+    // Nothing may go without taking a frame's first stream: the cap gives way.
+    if (i < 0) break;
+    items.splice(i, 1);
+  }
+  return items;
+}
+
 function noteMedia(d, found, sent) {
   const tab = media.get(d.tabId) || { page: null, items: [] };
   const list = found.ranged ? (tab.ranged = tab.ranged || []) : tab.items;
   const old = list.find((it) => it.url === d.url);
   if (old) {
     if (found.size && !old.size) old.size = found.size;
+    // A later answer for more of it (a range first, the whole file after): the longest.
+    if (found.played > (old.played || 0)) old.played = found.played;
     if (sent) old.sent = sent;
     return;
   }
@@ -1532,7 +1597,7 @@ function noteMedia(d, found, sent) {
   const inStream = (it) => isStream(it) && folderOf(it.url) && d.url.startsWith(folderOf(it.url));
   if (!isStream(found) && found.kind !== "sub" && tab.items.some(inStream)) return;
   // `at`: when the tab first got it (#1092: what a feed's player loaded while a video played).
-  const item = { url: d.url, kind: found.kind, frameId: d.frameId || 0, mime: found.mime, size: found.size, at: Date.now(), ...(sent ? { sent } : {}) };
+  const item = { url: d.url, kind: found.kind, frameId: d.frameId || 0, mime: found.mime, size: found.size, at: Date.now(), ...(found.played ? { played: found.played } : {}), ...(sent ? { sent } : {}) };
   if (found.ranged) {
     // The newest RANGED_MAX, apart from the list (a feed's player fetches many).
     if (tab.items.some((it) => it.url === d.url)) return;
@@ -1549,18 +1614,7 @@ function noteMedia(d, found, sent) {
     return;
   }
   tab.items.push(item);
-  // Over the cap: the oldest go, but each frame's first stream stays (the button sends it).
-  while (tab.items.length > MEDIA_MAX) {
-    const firsts = new Set();
-    const i = tab.items.findIndex((it) => {
-      if (!isStream(it) || firsts.has(it.frameId)) return true;
-      firsts.add(it.frameId);
-      return false;
-    });
-    // Nothing may go without taking a frame's first stream: the cap gives way.
-    if (i < 0) break;
-    tab.items.splice(i, 1);
-  }
+  capMedia(tab.items);
   // The tab seen last goes last; the least recent ones go past MEDIA_TABS.
   media.delete(d.tabId);
   media.set(d.tabId, tab);
@@ -1818,7 +1872,7 @@ const mediaBack = session
           media.set(id, {
             ...kept,
             page: (now && now.page) || kept.page,
-            items: [...kept.items, ...fresh].slice(-MEDIA_MAX),
+            items: capMedia([...kept.items, ...fresh]),
             maybe: maybe.slice(-MAYBE_MAX),
             ranged: ranged.slice(-RANGED_MAX),
           });
@@ -1998,7 +2052,10 @@ async function mediaList(tabId) {
   }
   const out = [];
   const shown = [];
+  const from = await listedFrom();
   for (const it of tab.items) {
+    // Shorter than MDM's minimum (#3572).
+    if (it.played > 0 && it.played < from) continue;
     // A variant of a master playlist listed already: it names it, or (unread) the variant is in
     // its folder or below.
     const p = pathOf(it.url);
@@ -2030,6 +2087,8 @@ async function mediaList(tabId) {
       live: Boolean(info && info.live),
       // Protected: its manifest says so, or (unread) its frame's player has a DRM key system.
       drm: info ? info.drm : isStream(it) && frame.players.some((v) => v.drm),
+      // A page's own short sound (the popup still says why its video isn't listed).
+      ...(pageSound(it) ? { small: true } : {}),
     });
   }
   return out;
@@ -2229,7 +2288,7 @@ function playedCandidates(tab, frameId) {
       drm: Boolean(info && info.drm),
     });
   }
-  for (const it of [...tab.items.filter((x) => mine(x) && !isStream(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES)) {
+  for (const it of [...tab.items.filter((x) => mine(x) && !isStream(x) && !pageSound(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES)) {
     const head = it.head && !it.head.failed ? it.head : null;
     out.push({
       url: it.url,
@@ -2370,7 +2429,7 @@ async function videoPlayed(m, sender) {
   const tab = media.get(tabId);
   if (!tab) return {};
   const mine = (it) => it.frameId === frameId;
-  const files = [...tab.items.filter((x) => mine(x) && !isStream(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES);
+  const files = [...tab.items.filter((x) => mine(x) && !isStream(x) && !pageSound(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES);
   await Promise.all([
     ...tab.items.filter((it) => mine(it) && isStream(it) && !it.info).map(async (it) => (it.info = await probe(it))),
     ...files
@@ -3265,8 +3324,9 @@ async function candidate(item, url, clicked = false) {
   if (!/^https?:/i.test(url)) return null; // blob:, data:, file: stay the browser's
   const { paused } = await ext.storage.local.get({ paused: false });
   if (paused) return null;
-  if (await onPausedSite(item, url)) return null; // the popup's "Pause on this site" (#2741)
   const first = firstUrl(item);
+  const page = pageForSiteRules(item, first, url);
+  if (await onPausedSite(item, first, url, page)) return null; // the popup's "Pause on this site" (#2741)
   if (altClicked(item, url, first, clicked) || postOf(first) === null) return null; // Alt; a form not to post again
   if (DRIVE_PRINT_PDF.test(first) || DRIVE_PRINT_PDF.test(url)) return null;
   if (colabRuntimeProxy(first, url)) return null;
@@ -3277,7 +3337,7 @@ async function candidate(item, url, clicked = false) {
   const name = (item.filename || "").split(/[\\/]/).pop() || url.split(/[?#]/)[0].split("/").pop() || "";
   const left = (why) => ({ left: why, name });
   if (!r.capture) return left(r.captureOff || "browser");
-  const by = excludedBy(r, first) || excludedBy(r, url) || (pageListed(r, item.referrer) ? "site" : "");
+  const by = excludedBy(r, first) || excludedBy(r, url) || (pageListed(r, page) ? "site" : "");
   if (by) return left(by);
   const sp = isSharePointDownload(url) || isSharePointDownload(first);
   const type = extensionOf(name);
@@ -3351,9 +3411,9 @@ async function link(url, referrer, incognito, name) {
   // What the browser opens itself (a PDF, a song) is taken only when Options say so (`opened`,
   // "Also take files the browser would open"), as in the other browsers.
   const r = await currentRules();
-  const type = extensionOf(name || url.split(/[?#]/)[0]).toUpperCase();
-  if (r && r.opened === false && OPENED[type]) return { taken: false };
   const filename = name || addressName(url);
+  const type = extensionOf(filename).toUpperCase();
+  if (r && r.opened === false && OPENED[type]) return { taken: false };
   const item = { url, referrer, page: referrer, incognito, ...(filename ? { filename } : {}) };
   const c = await candidate(item, url, true).catch(() => null);
   if (!c || c.left) {
@@ -3629,8 +3689,8 @@ const HEADER_CONDITIONS = 128;
 function openedMimes(r) {
   if (!r || !r.capture || !r.opened) return [];
   if (!FIREFOX && !SAFARI && chromiumMajor() < HEADER_CONDITIONS) return [];
-  const listed = new Set(r.types.split(/\s+/).map((s) => s.toUpperCase()));
-  return [...new Set(Object.entries(OPENED).flatMap(([k, m]) => (listed.has(k) ? m : [])))];
+  const patterns = typePatterns(r.types);
+  return [...new Set(Object.entries(OPENED).flatMap(([type, mimes]) => (patterns.some((p) => p.test(type)) ? mimes : [])))];
 }
 
 async function syncOpenedRule() {
@@ -3843,8 +3903,11 @@ function answerFile(d) {
     }
   }
   name = name.split(/[\\/]/).pop() || "";
-  // The size the file will have: the length of an answer that isn't compressed on the way.
-  const size = get("content-encoding") ? 0 : Number(get("content-length")) || 0;
+  // As in the engine's coding::codings, identity leaves the length unchanged. A coding in
+  // any Content-Encoding field makes the wire length unreliable for Options' minimum size.
+  const coded = headers.some((h) => h.name.toLowerCase() === "content-encoding"
+    && (h.value || "").split(",").some((part) => part.trim() && part.trim().toLowerCase() !== "identity"));
+  const size = coded ? 0 : Number(get("content-length")) || 0;
   return { name, size, mime, opened };
 }
 
@@ -4702,6 +4765,8 @@ async function videoPick(m, sender) {
       ...(tab.cookieStoreId ? { storeId: tab.cookieStoreId } : {}),
       ...(typeof m.subLang === "string" ? { subLang: m.subLang } : {}),
       ...(typeof m.subAuto === "boolean" ? { subAuto: m.subAuto } : {}),
+      // The menu's Subtitles only (#2731).
+      ...(m.subsOnly === true ? { subsOnly: true } : {}),
     },
     private: Boolean(tab.incognito),
   });
@@ -4912,7 +4977,8 @@ async function popupMessage(m) {
       // Why the list is empty, when there's more to say than "nothing yet": this copy keeps the
       // video button off the site, or the player streams pieces (blob:) no address can name.
       keptOff: Boolean(tab && videoKeptOff(tab.url)),
-      streamed: !list.length && (await playsStream(m.tab)),
+      // A page's own short sounds listed alone (#3572, MDM's minimum at 0) don't stand for it.
+      streamed: list.every((x) => x.small) && (await playsStream(m.tab)),
     };
   }
   if (m.type === "media-download" && Number.isInteger(m.tab) && typeof m.url === "string") {

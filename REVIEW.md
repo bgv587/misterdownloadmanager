@@ -31,7 +31,10 @@ fix. Exceptions are a `<rule>-ok: <reason>` comment on the line or the line abov
   or tool server listening beyond 127.0.0.1 (`loopback`); a script or test starting MDM without
   `MDM_DATA_DIR` (`data-dir`); a delete by a relative path or a wildcard (`delete-path`); a
   PowerShell function named after a built-in alias (`ps-alias`); a secret-shaped string
-  (`secret`); an exported Android component not on the list (`android-exported`); a
+  (`secret`); an exported Android component not on the list (`android-exported`); an
+  activity that opens web pages and also takes typed file links, which browsers then never offer
+  as a download app (`android-download-target`); an `<activity-alias>` of a native activity
+  without its `android.app.lib_name`, which then loads no library (`android-alias-lib-name`); a
   merge-conflict marker (`conflict-marker`); a changelog fragment in `changes/` that isn't one
   section's heading and one entry, or an entry written in CHANGELOG.md's `[Unreleased]`
   (`changelog`); a translation whose placeholders differ from its
@@ -134,7 +137,7 @@ What is left to judge:
   `paths` / `paths-ignore`.
   - [ ] A website-only change still runs none of the app's CI (the Windows, Linux and macOS
         builds): what only the site uses lives under `tools/website/` or is in `ci.yml`'s
-        `paths-ignore` and `pages.yml`'s `paths` (`tools/security/tests/test_ci_paths.py` checks
+        `paths-ignore`, `TEXT_ONLY` in `tools/ci/affected.py` (the same list) and `pages.yml`'s `paths` (`tools/security/tests/test_ci_paths.py` checks
         the build's imports).
 - **Triggered by:** a diff where a crate reads a new file from outside its own folder
   (`include_str!`, `include_bytes!`, `build.rs`, a test opening a file), adds a folder or a kind

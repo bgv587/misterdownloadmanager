@@ -1632,7 +1632,7 @@ async fn run(cmd: Cmd, json: bool, accounts: Option<&dyn Accounts>) -> anyhow::R
                     let capped = if p.capped { " (the most kept)" } else { "" };
                     if json {
                         emit(
-                            json!({ "title": p.title, "listed": p.listed, "total": p.total, "capped": p.capped }),
+                            json!({ "title": p.title, "listed": p.listed, "total": p.total, "capped": p.capped, "warning": p.warning }),
                         );
                     } else {
                         eprintln!(
@@ -1640,6 +1640,10 @@ async fn run(cmd: Cmd, json: bool, accounts: Option<&dyn Accounts>) -> anyhow::R
                             p.title.as_deref().unwrap_or("the list"),
                             p.listed
                         );
+                        // #2731: why a list came short, when yt-dlp only warned.
+                        if let Some(w) = &p.warning {
+                            eprintln!("yt-dlp warned: {w}");
+                        }
                     }
                     return Ok(());
                 }
@@ -2539,6 +2543,9 @@ fn opts(connections: u32) -> Options {
         max_connections: connections,
         agent_fallback: Some(mdm_engine::agent::IE11_USER_AGENT.to_owned()),
         own_agent: Some(mdm_engine::agent::OWN_USER_AGENT.to_owned()),
+        // A server's own limit on connections is learned, as in the app; without it the refused
+        // ones keep asking for the whole download.
+        host_limits: Some(Default::default()),
         ..net_opts()
     }
 }
@@ -2834,6 +2841,8 @@ fn session_config(c: &Conn, dir: std::path::PathBuf) -> anyhow::Result<mdm_torre
         // Its own folder, nothing of the person's is there: the engine may open what it makes.
         require_authorization: false,
         proxy,
+        // "No proxy/socks" (or `--proxy none`): the HTTP trackers too, directly (#2730).
+        direct: c.proxy == Proxy::Direct,
         bind,
         dht: n.dht,
         lsd: n.lsd,
@@ -2977,6 +2986,12 @@ mod tests {
         );
         assert!(proxy_arg("ftp://10.0.0.1", None).is_err());
         assert!(proxy_arg("socks5://", None).is_err());
+    }
+
+    /// A download learns a server's own limit on connections, as in the app.
+    #[test]
+    fn a_download_learns_the_servers_connection_limit() {
+        assert!(opts(8).host_limits.is_some());
     }
 
     /// #1778: `get` and `resume` ask a site as the app does: its rule's headers, User-Agent and
