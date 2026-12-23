@@ -2802,10 +2802,19 @@ pub fn on_wayland() -> bool {
     window_system().wayland
 }
 
+/// Linux: whether the main window can be hidden, with the notification area's icon as the way
+/// back. X11's always. A Wayland window is taken off the screen (unmapped) and mapped again as a
+/// new one; a desktop with a dock or a taskbar minimizes it there instead, as before. Hyprland,
+/// sway and other window managers have nowhere to minimize to and ignore it: the window stayed on
+/// the screen (#3615).
+#[cfg(target_os = "linux")]
+pub fn can_hide_main_window() -> bool {
+    !on_wayland() || !desktop_has_taskbar()
+}
+
 /// Linux: whether the desktop has a dock or a taskbar of its own ([`has_taskbar`]). A window
 /// manager on its own (Hyprland, sway, niri, river) has none; Wayland has no request that tells.
 #[cfg(target_os = "linux")]
-#[cfg_attr(test, allow(dead_code))]
 pub fn desktop_has_taskbar() -> bool {
     has_taskbar(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
 }
@@ -6421,6 +6430,53 @@ fn set_xattr(path: &Path, name: &str, value: &str) {
             0,
         )
     };
+}
+
+/// macOS: the files or folders `a` and `b`, both there and on one volume, trade places in one step
+/// (rename(2)'s `RENAME_SWAP`): each name always has one of the two, even when MDM or the Mac
+/// stops. False, with nothing moved, where the volume can't (APFS can).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn swap_places(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live through the call, which keeps neither.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        // The volume doesn't take the flag; some network ones call it invalid.
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL) => Ok(false),
+        _ => Err(e),
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod swap_tests {
+    /// Two folders trade places whole; with one missing nothing moves and it is an error, never
+    /// "this volume can't".
+    #[test]
+    fn two_folders_trade_places() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(
+                dir.join("name"),
+                dir.file_name().unwrap().as_encoded_bytes(),
+            )
+            .unwrap();
+        }
+        assert!(super::swap_places(&a, &b).unwrap());
+        assert_eq!(std::fs::read_to_string(a.join("name")).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(b.join("name")).unwrap(), "a");
+        let e = super::swap_places(&a, &root.path().join("missing")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(a.join("name")).unwrap(), "b");
+    }
 }
 
 /// Tests: one extended attribute of `path` (`webmark::assert_marked`): None when it has none of
