@@ -44,6 +44,7 @@ pub use download::{
     check_fresh_address, fetch, fetch_while, fresh_link_on_page, hop_client, http_client,
     page_links, page_videos, probe, probe_kept, scoped_headers, supported,
 };
+pub use headertext::header_value;
 pub use html::{DeclaredVideo, DeclaredVideos};
 pub use mirrors::{MirrorProblem, MirrorState, MirrorView};
 pub use net::{NetError, Route};
