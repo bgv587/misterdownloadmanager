@@ -95,22 +95,23 @@ again: at most `COMPARISONS` times while nothing new gets on the disk, then the 
 A download's first request (`get`) follows redirects and the pages that lead on to a file by
 themselves (a waiting page's refresh). Sites whose links aren't the file's address have a module
 in `sites/` (Google Drive: `sites/gdrive.rs`, its shared folders' pages read there and listed by `hub.rs`; MediaFire: `sites/mediafire.rs`; Rapidgator:
-`sites/rapidgator.rs`; LuluStream: `sites/lulustream.rs`; WeTransfer: `sites/wetransfer.rs`, whose
+`sites/rapidgator.rs`; LuluStream: `sites/lulustream.rs`; itch.io: `sites/itch.rs`, whose page's button is asked for the
+file's address by `download::itch_file`; WeTransfer: `sites/wetransfer.rs`, whose
 transfer pages and Download button addresses are turned into the file's signed address by its API,
 `download::wetransfer_file`): it turns the link into the file's
 address, reads the site's own pages (a confirmation form, a download button, an error page),
 names its refusals (`Error::Refused`) and,
 where the file's addresses expire, the page that gives a fresh one (`sites::origin`, asked again
 when a connection meets an expired address, at most once per expiry and never again at once for
-an address it then refused; Rapidgator's page is the browser's tab the download came from,
-`Options::page`), with pure functions tested without a network. A page whose file comes only once
+an address it then refused; Rapidgator's and itch.io's page is the browser's tab the download came
+from, `Options::page`), with pure functions tested without a network. A page whose file comes only once
 its form is sent back (LuluStream's quality page) says so with `PageSays::Form`: `get` posts that
 form's fields (`application/x-www-form-urlencoded`) with its next request only and reads the
 answer as a page; a site that answers with its form again is posted again after a short, growing
 pause (`FORM_REPOST_PAUSE`), up to `MAX_FORM_POSTS`, and then refuses in the site's name
 (`sites::form_refused`). The lab server
 plays such a site on its real host names for the end-to-end tests (`labserver/src/drive.rs`,
-`labserver/src/mediafire.rs`, `labserver/src/rapidgator.rs`, `labserver/src/lulustream.rs`,
+`labserver/src/mediafire.rs`, `labserver/src/rapidgator.rs`, `labserver/src/lulustream.rs`, `labserver/src/itch.rs`,
 `labserver/src/wetransfer.rs`).
 
 FTP and FTPS (`ftp.rs`) go through the same planner, workers and state: a segment is `REST` +
@@ -247,6 +248,13 @@ The fork's eframe tells MDM through its viewport hooks (`gl_paint_failed`, #1448
 View → Interface size (`scale.rs`, #262) is egui's zoom factor over the display's own scale:
 every window is laid out in points, so it opens that much larger; one larger than the screen
 scrolls.
+
+View → Layout direction (`direction.rs`, #2741) says which side windows are laid out from. Two
+questions are kept apart: `i18n::rtl()` is the direction of the interface's *text* (its
+language's), `direction::mirrored()` that of the *layout* (the language's too, unless chosen).
+Code that places something asks the second, through winui's mirrored surfaces (`winui::rtl()`) or
+the phone's `kit::start_x`; code that orders words asks the first. Where they differ, a text of
+several lines or parts still runs its own way (`direction::turned`).
 
 View → Font (`theme.rs`, #1489) is separate: the font file the interface's text is drawn in
 (`interface_font` in `settings.json`; Segoe UI, the system's own, unless chosen) and

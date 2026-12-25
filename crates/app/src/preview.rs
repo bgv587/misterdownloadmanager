@@ -731,8 +731,9 @@ fn many(ui: &mut Ui, x0: f32, x1: f32, y0: f32, s: &Summary) -> f32 {
         "{n} downloads selected",
     );
     let shown = winui::wrap_lines_font(&p, winui::tahoma_bold(), &n, (x1 - tx).max(20.0));
-    for l in &shown {
-        winui::text_font(&p, winui::tahoma_bold(), tx, y, l, ink());
+    let pens = winui::line_pens(&p, &winui::tahoma_bold(), &n, &shown, tx);
+    for (l, x) in shown.iter().zip(pens) {
+        winui::text_font(&p, winui::tahoma_bold(), x, y, l, ink());
         y += LINE;
     }
     let complete = crate::i18n::tn(s.complete as u64, "{n} finished", "{n} finished");
@@ -968,7 +969,7 @@ fn one(ui: &mut Ui, x0: f32, x1: f32, whole: f32, y0: f32, item: &Item) -> f32 {
     let lines = winui::name_lines_in(&p, font.clone(), &item.file_name, x1 - x0, 3);
     let top = y - 11.0;
     for l in &lines {
-        winui::text_font(&p, font.clone(), x0, y, &crate::i18n::isolate(l), ink());
+        winui::text_font(&p, font.clone(), x0, y, &crate::i18n::file_name(l), ink());
         y += LINE;
     }
     let name_rc = winui::rect(Rect::from_min_max(pos2(x0, top), pos2(x1, y - LINE + 4.0)));

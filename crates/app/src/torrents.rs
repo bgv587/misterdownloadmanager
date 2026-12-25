@@ -23,6 +23,10 @@ use crate::torrentsleft::{Record, Turn};
 pub struct TorrentSpec {
     /// The info hash, 40 hex digits; the .torrent itself is in [`torrent_file`].
     pub hash: String,
+    /// Added from a magnet link, not a .torrent file (its row's address is a magnet link either
+    /// way). False on rows added before this was kept.
+    #[serde(default)]
+    pub from_magnet: bool,
     /// The chosen files (indexes into the torrent's list); None: all of them.
     pub files: Option<Vec<usize>>,
     /// Where its files go (a multi-file torrent's own folder included).
@@ -2124,7 +2128,7 @@ impl Host {
                             crate::i18n::fmt(
                                 // i18n: said after Delete with files when some files stayed on the disk; {file} is the download's name; the files' paths follow it
                                 crate::i18n::t("{file}: these files stayed on the disk, because MDM didn't create them or another download uses them:"),
-                                &[("file", &crate::i18n::isolate(&name))],
+                                &[("file", &crate::i18n::file_name(&name))],
                             ) + "\n\n"
                                 + &file_list(kept.iter().map(|p| p.as_path())),
                         );
@@ -2388,7 +2392,7 @@ fn rename_on_disk(from: &Path, to: &Path) -> Result<(), String> {
             crate::i18n::t("Something named {name} is already in the torrent's folder"),
             &[(
                 "name",
-                &crate::i18n::isolate(&to.file_name().unwrap_or_default().to_string_lossy()),
+                &crate::i18n::file_name(&to.file_name().unwrap_or_default().to_string_lossy()),
             )],
         )
     };
@@ -3513,6 +3517,7 @@ mod tests {
 
     fn a_spec() -> TorrentSpec {
         TorrentSpec {
+            from_magnet: false,
             ownership: None,
             hash: "h".into(),
             files: None,
@@ -4795,6 +4800,7 @@ mod tests {
     #[test]
     fn seeding_limits_are_reached() {
         let spec = |uploaded, seeded_secs| TorrentSpec {
+            from_magnet: false,
             ownership: None,
             hash: "h".into(),
             files: None,
@@ -4854,6 +4860,7 @@ mod tests {
     #[test]
     fn enough_other_seeds_stop_sharing() {
         let mut spec = TorrentSpec {
+            from_magnet: false,
             ownership: None,
             hash: "h".into(),
             files: None,

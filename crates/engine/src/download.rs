@@ -256,6 +256,10 @@ pub struct Options {
     /// asked there again for a fresh one when the address stops working. Not in the resume state
     /// (like the headers): whoever resumes gives it again.
     pub page: Option<Url>,
+    /// The page the Referer named before it was cut for where the browser's download ended
+    /// ([`headers_at_end`]): for the download's own use (`pages_of`), sent to nobody. Set by the
+    /// engine.
+    pub referer_page: Option<Url>,
     /// The most one request asks for (bytes): every request, the first one too, is a range of
     /// at most this many, the next one following on the same connection. For servers that slow
     /// a long answer down (YouTube's media servers serve 10 MB ranges at full speed and a whole
@@ -374,6 +378,7 @@ impl Default for Options {
             expected_type: None,
             expected_size: None,
             page_title: None,
+            referer_page: None,
             page: None,
             request_cap: None,
             slow_disk: None,
@@ -1021,6 +1026,38 @@ pub fn scoped_headers(headers: &HeaderMap, from: &Url, to: &Url) -> HeaderMap {
     h
 }
 
+/// The headers of the browser's `link` as they go on to `end`, where the browser's own download of
+/// it ended (`Options::browser_final`): credentials as anywhere ([`scoped_headers`]), and the
+/// Referer the browser sent there.
+fn headers_at_end(headers: &HeaderMap, link: &Url, end: &Url) -> HeaderMap {
+    let mut h = scoped_headers(headers, link, end);
+    referer_as_browsers(&mut h, end);
+    h
+}
+
+/// The Referer cut for a request to `to` as browsers cut it (strict-origin-when-cross-origin,
+/// their default): the whole page to its own origin, only the page's origin to another, none from
+/// https to http. A file's server may let only its site's Referer through as browsers send it,
+/// and the page's address is no other site's business.
+fn referer_as_browsers(headers: &mut HeaderMap, to: &Url) {
+    let Some(page) = referer_of(headers) else {
+        return;
+    };
+    if page.origin() == to.origin() {
+        return;
+    }
+    headers.remove(header::REFERER);
+    let downgrade = page.scheme() == "https" && to.scheme() != "https";
+    let origin = format!("{}/", page.origin().ascii_serialization());
+    if matches!(page.scheme(), "http" | "https")
+        && !downgrade
+        // header-text-ok: an origin in its ASCII form
+        && let Ok(site) = HeaderValue::from_str(&origin)
+    {
+        headers.insert(header::REFERER, site);
+    }
+}
+
 /// Takes the credentials out of a request's headers: the one list of them, for a request's own
 /// headers ([`scoped_headers`]) and the site rules' (`ruleheaders::for_connection`).
 pub(crate) fn drop_credentials(headers: &mut HeaderMap) {
@@ -1523,6 +1560,8 @@ pub struct KeptAnswer {
     /// The look's host refused it over one IP family and answered over the other (#1660): the
     /// download goes on over that one, and says so in its log.
     family: Option<FamilySwitch>,
+    /// It came from where the browser's download ended (`Target::at_browser_final`).
+    at_browser_final: bool,
 }
 
 impl std::fmt::Debug for KeptAnswer {
@@ -1565,7 +1604,7 @@ pub async fn probe_kept(
     };
     // As the download asks it: the link's cookies and logins only if it is the same site; the
     // browser's cookies for its host from the jar (#1540).
-    let mut headers = scoped_headers(&headers, &url, &other);
+    let mut headers = headers_at_end(&headers, &url, &other);
     post_for(opts, true, &mut headers);
     let once = Options {
         browser_final: None,
@@ -1580,7 +1619,12 @@ pub async fn probe_kept(
             {
                 k.as_get.0.lock().unwrap().insert(info.final_url.clone());
             }
-            Ok((info, kept.map(|k| KeptAnswer { url, ..k })))
+            let kept = kept.map(|k| KeptAnswer {
+                url,
+                at_browser_final: true,
+                ..k
+            });
+            Ok((info, kept))
         }
         Err(other @ (Error::Cancelled | Error::Adapter(_))) => Err(other),
         Err(_) => Err(e),
@@ -2007,6 +2051,7 @@ async fn probe_kept_with(
         took,
         at: std::time::Instant::now(),
         unlocked,
+        at_browser_final: false,
     });
     Ok((info, kept, validators))
 }
@@ -2705,10 +2750,37 @@ struct Target {
     generation: u64,
     /// A mirror's address (#1693): its index in `Shared::mirrors`. None: the download's own.
     mirror: Option<usize>,
+    /// Where the browser's own download of the link ended (`Options::browser_final`), not where
+    /// the link led MDM: its headers are the browser's there ([`headers_at_end`]).
+    at_browser_final: bool,
 }
 
 /// After asking the original address didn't help, how long until it may be asked again.
 const REFRESH_EVERY: Duration = Duration::from_secs(120);
+
+/// How long a connection a fresh address refused waits for the others' answers from it.
+const OTHERS_ANSWERS: Duration = Duration::from_secs(5);
+
+/// A range request on its way, from its sending until its answer is judged (`Ctx::asking`).
+struct Asking<'a>(&'a Ctx, u64);
+
+impl<'a> Asking<'a> {
+    fn new(ctx: &'a Ctx, target: &Target) -> Self {
+        ctx.asking.lock().unwrap().push(target.generation);
+        Asking(ctx, target.generation)
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        let mut asking = self.0.asking.lock().unwrap();
+        if let Some(i) = asking.iter().position(|g| *g == self.1) {
+            asking.swap_remove(i);
+        }
+        drop(asking);
+        self.0.asked.notify_waiters();
+    }
+}
 
 /// The refreshes of a download's target so far (`Ctx::refresh_target`).
 #[derive(Default)]
@@ -2737,6 +2809,10 @@ struct Ctx {
     /// a target a refresh gave that was refused before answering once isn't refreshed again
     /// at once (`refresh_target`).
     answered: std::sync::atomic::AtomicU64,
+    /// The range requests on their way: the generation of each one's target ([`Asking`]).
+    asking: Mutex<Vec<u64>>,
+    /// Signalled when one of them is over.
+    asked: tokio::sync::Notify,
     size: u64,
     file: Arc<File>,
     opts: Options,
@@ -2991,6 +3067,7 @@ impl Ctx {
             post: None,
             generation: 0,
             mirror: Some(i),
+            at_browser_final: false,
         })
     }
 
@@ -3048,6 +3125,29 @@ impl Ctx {
         }
     }
 
+    /// Whether `generation`'s address answered a range request; when none did yet, once those on
+    /// their way to it are over. A link good for a few requests refuses one connection while its
+    /// answers to the others are still coming, and a refusal is often the quicker one.
+    async fn gave_a_part(&self, generation: u64) -> bool {
+        let answered = || self.answered.load(Ordering::SeqCst) > generation;
+        let wait = async {
+            loop {
+                let over = self.asked.notified();
+                tokio::pin!(over);
+                over.as_mut().enable();
+                if answered() || !self.asking.lock().unwrap().contains(&generation) {
+                    return;
+                }
+                over.await;
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::timeout(OTHERS_ANSWERS, wait) => {}
+            _ = self.cancel.cancelled() => {}
+        }
+        answered()
+    }
+
     /// After `generation`'s address answered as a dead link: ask the original address for
     /// today's target (once for all connections, at most every `REFRESH_EVERY`) and switch to
     /// it if it is the same file. True when there is a newer target to retry with.
@@ -3074,10 +3174,10 @@ impl Ctx {
         // page again at once would only repeat that, connection after connection: an unhelpful
         // refresh, waited out as one.
         if generation > 0
-            && self.answered.load(Ordering::SeqCst) <= generation
             && refreshes
                 .switched_at
                 .is_some_and(|t| t.elapsed() < REFRESH_EVERY)
+            && !self.gave_a_part(generation).await
         {
             self.shared.event(
                 "The fresh address was refused before it gave any of the file; not asking again for now",
@@ -3133,6 +3233,7 @@ impl Ctx {
         t.headers = headers;
         t.post = post;
         t.url = url;
+        t.at_browser_final = false;
         t.generation += 1;
         true
     }
@@ -3154,7 +3255,9 @@ impl Ctx {
             // The original address's own page was asked already (origin).
             if page == *old
                 || !matches!(page.scheme(), "http" | "https")
-                || self.origin.as_ref().is_some_and(|(o, _)| *o == page)
+                || self.origin.as_ref().is_some_and(|(o, _)| {
+                    o[..url::Position::AfterQuery] == page[..url::Position::AfterQuery]
+                })
             {
                 continue;
             }
@@ -3296,14 +3399,16 @@ fn origin_of(
     pages: &[Url],
 ) -> Option<(Url, HeaderMap)> {
     if browser_like {
-        None
-    } else if given != target {
-        Some((given.clone(), headers.clone()))
-    } else {
-        sites::origin(target, pages).map(|page| {
+        return None;
+    }
+    // An address that expires is no origin itself once a fresh one took its place (#2730).
+    match sites::origin(given, pages) {
+        Some(page) => {
             let headers = scoped_headers(headers, given, &page);
-            (page, headers)
-        })
+            Some((page, headers))
+        }
+        None if given != target => Some((given.clone(), headers.clone())),
+        None => None,
     }
 }
 
@@ -3344,10 +3449,15 @@ async fn page_text(
     Some((String::from_utf8_lossy(&body).into_owned(), at))
 }
 
+/// The page the Referer among `headers` names.
+fn referer_of(headers: &HeaderMap) -> Option<Url> {
+    header_str(headers, header::REFERER).and_then(|r| Url::parse(r).ok())
+}
+
 /// The web pages a download's file may be given on again (`sites::origin`): the browser's tab
-/// it was started from (`Options::page`), then its Referer.
+/// it was started from (`Options::page`), then its Referer, whole though it is sent cut.
 fn pages_of(opts: &Options, headers: &HeaderMap) -> Vec<Url> {
-    let referer = header_str(headers, header::REFERER).and_then(|r| Url::parse(r).ok());
+    let referer = opts.referer_page.clone().or_else(|| referer_of(headers));
     let mut pages: Vec<Url> = opts.page.iter().cloned().collect();
     // The browser's tab is often the Referer too: one page is asked once.
     if let Some(r) = referer
@@ -3690,6 +3800,8 @@ async fn run_fresh(
     let mut asked_as_mdm = false;
     // It went under MDM's own name, the only one the site's bot check let through (#1422).
     let mut asked_own = false;
+    // The answer came from where the browser's download ended (`Target::at_browser_final`).
+    let mut at_browser_final = false;
     shared.limiter.set(opts.speed_limit);
     let (shared, cancel) = (&shared, &cancel);
     shared.conn(0, |_| {});
@@ -3725,6 +3837,7 @@ async fn run_fresh(
                 shared.event(switch.said());
             }
             browser = k.browser;
+            at_browser_final = k.at_browser_final;
             // The look got through under MDM's own name (#1422): so does the rest.
             if let Some(own) = k.own_agent {
                 opts = speaking_own(&opts, own);
@@ -3799,6 +3912,34 @@ async fn run_fresh(
                 asked_own = false;
                 as_given = opts.clone();
             }
+            // #2730: a site's address that expired before the download started (it waited in a
+            // queue): the page that gives a fresh one is asked at once.
+            if let Err(e) = &first
+                && link_refused(e)
+                && unlocked.is_none()
+                && opts.post.is_none()
+                && sites::expiring(&target)
+                && let pages = pages_of(&opts, &opts.headers_at(&target, &asked))
+                && let Some((page, headers)) = origin_of(&target, &asked, &target, false, &pages)
+            {
+                shared.event(format!(
+                    "{}: {e}; asking the page it came from for a fresh address ({})",
+                    target.host_str().unwrap_or("?"),
+                    page.host_str().unwrap_or("?"),
+                ));
+                let mut again = as_given.clone();
+                match ask.at(&mut again, &page, &headers).await {
+                    Ok((client1, Ok(answer), as_mdm)) => {
+                        (opts, client0, first, asked_as_mdm) = (again, client1, Ok(answer), as_mdm);
+                    }
+                    Ok((_, Err(Error::Cancelled), _)) | Err(Error::Cancelled) => {
+                        return Err(Error::Cancelled);
+                    }
+                    Ok((_, Err(e), _)) | Err(e) => {
+                        shared.event(format!("{}: {e}", page.host_str().unwrap_or("?")));
+                    }
+                }
+            }
             // #630: the link refused, where the browser's own download of it ended is asked
             // once, as the link was (the browser's User-Agent first). The link's refusal is
             // the one told if that fails too.
@@ -3819,7 +3960,7 @@ async fn run_fresh(
                 // Post/Redirect/Get), so it is asked so, without the form's body or its headers;
                 // the rest of the download asks that address with GET too (`as_get`).
                 let mut again = as_given.clone();
-                let mut headers = scoped_headers(&asked, &target, &other);
+                let mut headers = headers_at_end(&asked, &target, &other);
                 post_for(&again, true, &mut headers);
                 again.post = None;
                 match ask.at(&mut again, &other, &headers).await {
@@ -3828,6 +3969,7 @@ async fn run_fresh(
                             as_get.0.lock().unwrap().insert(answer.0.0.url().clone());
                             again.post = as_given.post.clone();
                         }
+                        at_browser_final = true;
                         (opts, client0, first, asked_as_mdm) = (again, client1, Ok(answer), as_mdm);
                     }
                     Ok((_, Err(Error::Cancelled), _)) | Err(Error::Cancelled) => {
@@ -3966,6 +4108,9 @@ async fn run_fresh(
             }
         }
     };
+    if at_browser_final {
+        opts.referer_page = referer_of(&req.headers);
+    }
     // The probe's answer is here: its body's pace counts from now (`Ctx::probe_answered`).
     let probe_answered = std::time::Instant::now();
     // Whichever connection it came through, the browser-like one too (#954); the look's answer,
@@ -4129,6 +4274,7 @@ async fn run_fresh(
         saved.asked_as_mdm = asked_as_mdm;
         saved.asked_as_own = asked_own;
         saved.browser_like = browser.is_some();
+        saved.at_browser_final = at_browser_final;
         saved.ipv4 = final_url.host_str().and_then(|h| opts.family_of(h));
         saved.request_cap = opts.cap();
         saved.came_over_https = opts.came_over_https();
@@ -4141,6 +4287,7 @@ async fn run_fresh(
                 post: post.clone(),
                 generation: 0,
                 mirror: None,
+                at_browser_final,
             }),
             origin: origin_of(
                 &req.url,
@@ -4151,6 +4298,8 @@ async fn run_fresh(
             ),
             refreshed: Default::default(),
             answered: Default::default(),
+            asking: Default::default(),
+            asked: Default::default(),
             size,
             file: file.clone(),
             opts: opts.clone(),
@@ -4448,10 +4597,13 @@ async fn run_fresh_ftp(
                 post: None,
                 generation: 0,
                 mirror: None,
+                at_browser_final: false,
             }),
             origin: None,
             refreshed: Default::default(),
             answered: Default::default(),
+            asking: Default::default(),
+            asked: Default::default(),
             size,
             file: file.clone(),
             opts: opts.clone(),
@@ -4634,7 +4786,15 @@ async fn run_resume(
     );
     // Credentials stay with the host they were given for (the refresh's own way there scoped
     // them as it went).
-    headers = refreshed_headers.unwrap_or_else(|| scoped_headers(&headers, &saved.url, &url));
+    let at_browser_final = saved.at_browser_final && refreshed_headers.is_none();
+    if at_browser_final {
+        opts.referer_page = referer_of(&headers);
+    }
+    headers = refreshed_headers.unwrap_or_else(|| match at_browser_final {
+        // Where the browser's download ended: asked as the first time.
+        true => headers_at_end(&headers, &saved.url, &url),
+        false => scoped_headers(&headers, &saved.url, &url),
+    });
     let post = post_for(&opts, final_get, &mut headers);
     let file = crate::docs::open_rw(&part).map_err(|e| bad(&format!("part file: {e}")))?;
     if file.metadata()?.len() != saved.size {
@@ -4719,10 +4879,13 @@ async fn run_resume(
             post,
             generation: 0,
             mirror: None,
+            at_browser_final,
         }),
         origin,
         refreshed: Default::default(),
         answered: Default::default(),
+        asking: Default::default(),
+        asked: Default::default(),
         size,
         file: file.clone(),
         opts,
@@ -5536,7 +5699,8 @@ async fn save_state(
     let meta_changed = validators != saved.validators
         || final_url != saved.final_url
         || final_get != saved.final_get
-        || bytes_from != saved.bytes_from;
+        || bytes_from != saved.bytes_from
+        || target.at_browser_final != saved.at_browser_final;
     let bytes: u64 = segments.iter().map(|s| s.cursor - s.start).sum();
     // Room left in memory for what arrives while the flush holds the writes.
     let ceiling = hold_ceiling(crate::ram::available());
@@ -5554,6 +5718,7 @@ async fn save_state(
             saved.came_over_https |= ctx.opts.came_over_https();
             saved.final_get = final_get;
             saved.bytes_from = bytes_from;
+            saved.at_browser_final = target.at_browser_final;
             let s = saved.clone();
             tokio::task::spawn_blocking(move || match slow {
                 Some(disk) => disk.sync(|| s.write(&path)),
@@ -5580,6 +5745,7 @@ async fn save_state(
     s.came_over_https |= ctx.opts.came_over_https();
     s.final_get = final_get;
     s.bytes_from = bytes_from;
+    s.at_browser_final = target.at_browser_final;
     // A save that claims no byte the last one didn't has nothing to flush: the first state of a
     // new download, a resume's new address (a signed link asked again) or validators. A flush
     // waits for all the disk still has to write, and a resume waited for it (#1328).
@@ -6346,6 +6512,12 @@ async fn get(
             headers = scoped_headers(&headers, &url, &next);
             url = next;
         }
+        // A game's page on itch.io (#2730): its button gives the file's address.
+        if let Some(file) = sites::itch::file_of(&url) {
+            let next = itch_file(client, &url, file, &headers, site_agent, jar, cancel).await?;
+            headers = scoped_headers(&headers, &url, &next);
+            url = next;
+        }
     }
     // After a page's redirect, a page read but leading nowhere is asked for again, as is.
     let mut hops = 0;
@@ -6620,6 +6792,46 @@ async fn wetransfer_post(
     let answer = read_up_to(resp, API_INFO_MAX, cancel).await?;
     Ok((status, wait, answer))
 }
+
+/// The address of the file number `file` of a game's `page` on itch.io (#2730, `sites::itch`):
+/// the page asked with the download's headers there, then what its Download button asks, with the
+/// cookies the page set.
+async fn itch_file(
+    client: &Client,
+    page: &Url,
+    file: &str,
+    headers: &HeaderMap,
+    site_agent: bool,
+    jar: Option<&crate::cookies::CookieJar>,
+    cancel: &CancellationToken,
+) -> Result<Url, Error> {
+    let mut with = headers.clone();
+    for name in [header::RANGE, header::IF_RANGE] {
+        with.remove(name);
+    }
+    let answered = |resp: Response| match resp.status() {
+        StatusCode::OK => Ok(resp),
+        s if is_bot_check(s, resp.headers()) => Err(Error::BotCheck),
+        s => Err(Error::Status(s)),
+    };
+    let ask = build(client, page.clone(), None, &with, site_agent, jar).timeout(SITE_API_WAIT);
+    let resp = answered(cancellable(cancel, async { Ok(ask.send().await?) }).await?)?;
+    let at = resp.url().clone();
+    let mut with = scoped_headers(&with, page, &at);
+    add_cookies(&mut with, &set_cookies(resp.headers()));
+    let html = read_up_to(resp, PAGE_PEEK, cancel).await?;
+    let (to, form) = sites::itch::request(&at, &String::from_utf8_lossy(&html), file)
+        .ok_or(Error::GotWebPage)?;
+    let ask = build(client, to, Some(&Bytes::from(form)), &with, site_agent, jar)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .timeout(SITE_API_WAIT);
+    let resp = answered(cancellable(cancel, async { Ok(ask.send().await?) }).await?)?;
+    let answer = read_up_to(resp, API_INFO_MAX, cancel).await?;
+    sites::itch::read_answer(&answer).map_err(Error::Refused)
+}
+
+/// How long a site's own page or API may take to give a file's address (`itch_file`).
+const SITE_API_WAIT: Duration = Duration::from_secs(30);
 
 /// How long WeTransfer's API may take to give a file's address (`wetransfer_file`).
 const WETRANSFER_API_WAIT: Duration = Duration::from_secs(30);
@@ -7645,7 +7857,10 @@ async fn worker(ctx: Arc<Ctx>, id: WorkerId, mut first: Option<Body>) -> Result<
                 // others fill the cap. Below it the server most likely still counts a connection
                 // of ours that just closed (a shed or a split reconnects at once): retry as usual
                 // (benchmark 2026-10-29: retiring here left 50 MiB on one connection for 12 s).
+                // An expired address's refusal says nothing about connections (#2730): below.
+                let expired = e.link_dead() && sites::expiring(&target.url);
                 if e.refused()
+                    && !expired
                     && others
                     && let Some(limits) = &ctx.opts.host_limits
                 {
@@ -8095,6 +8310,7 @@ struct PartAnswer {
 /// One request of [`request`]. FTP: `REST from` and `RETR`.
 async fn request_part(ctx: &Ctx, target: &Target, from: u64, to: u64) -> Result<PartAnswer, Error> {
     let asked = std::time::Instant::now();
+    let _asking = Asking::new(ctx, target);
     if let Some(site) = &ctx.ftp {
         return match cancellable(&ctx.cancel, site.open_at(from, Some(ctx.size))).await {
             Ok(t) => {
@@ -10511,6 +10727,16 @@ mod tests {
         headers.insert(header::REFERER, page.as_str().parse().unwrap());
         headers.insert(header::AUTHORIZATION, "Bearer x".parse().unwrap());
         assert_eq!(pages_of(&opts, &headers), vec![page.clone()]);
+        // A Referer sent cut (`headers_at_end`): its page is still the one asked.
+        let cut = Options {
+            referer_page: Some(page.clone()),
+            ..Default::default()
+        };
+        headers.insert(
+            header::REFERER,
+            HeaderValue::from_static("https://www.example.com/"),
+        );
+        assert_eq!(pages_of(&cut, &headers), vec![page.clone()]);
         let old = Url::parse("https://files.example.net/f/Film.mkv?token=old").unwrap();
         let link = Url::parse("https://files.example.net/f/Film.mkv?token=new").unwrap();
         assert!(!scoped_headers(&headers, &old, &page).contains_key(header::AUTHORIZATION));
@@ -11161,6 +11387,37 @@ mod tests {
         assert!(
             !port.contains_key(header::COOKIE),
             "another port is another origin"
+        );
+    }
+
+    /// To where the browser's download ended, the Referer goes as the browser sent it there.
+    #[test]
+    fn the_referer_goes_where_the_browser_ended_as_browsers_send_it() {
+        let page = "https://site.test/f/7?step=2";
+        let link: Url = "https://site.test/d/7".parse().unwrap();
+        let sent = |referer: &'static str, end: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::REFERER, HeaderValue::from_static(referer));
+            let h = headers_at_end(&h, &link, &end.parse().unwrap());
+            h.get(header::REFERER)
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        assert_eq!(sent(page, "https://site.test/a.zip").as_deref(), Some(page));
+        for end in ["https://files.test/a.zip", "https://site.test:8443/a.zip"] {
+            assert_eq!(
+                sent(page, end).as_deref(),
+                Some("https://site.test/"),
+                "{end}"
+            );
+        }
+        assert_eq!(sent(page, "http://files.test/a.zip"), None);
+        assert_eq!(
+            sent("file:///home/a.html", "https://files.test/a.zip"),
+            None
+        );
+        assert_eq!(
+            sent("http://site.test:81/f", "http://files.test/a.zip").as_deref(),
+            Some("http://site.test:81/")
         );
     }
 

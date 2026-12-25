@@ -469,7 +469,9 @@ impl Scheduler {
 
         // ---- left pane ----------------------------------------------------------------
         let clock = r(o, 11.0, 7.0, 32.0, 32.0);
-        Icon::Scheduler.image(true).paint_at(ui, clock);
+        Icon::Scheduler
+            .image_at(true, 32.0 * ui.pixels_per_point())
+            .paint_at(ui, clock);
         // i18n: plural noun: label above the list of queues
         text(
             &p,
@@ -1161,7 +1163,7 @@ impl Scheduler {
         let cells_of = |item: &Item| {
             [
                 // Its own direction (an Arabic name right to left in any window).
-                crate::i18n::isolate(&item.file_name),
+                crate::i18n::file_name(&item.file_name),
                 item.size.map(model::size_list).unwrap_or_default(),
                 item.status_text(),
                 item.time_left(),

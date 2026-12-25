@@ -356,7 +356,7 @@ fn stack_rtl() -> bool {
     if let Some(rtl) = TEST_RTL.get() {
         return rtl;
     }
-    crate::i18n::rtl()
+    crate::direction::mirrored()
 }
 
 #[cfg(test)]
@@ -654,7 +654,11 @@ const CASCADE_STEP: f32 = 28.0;
 /// given by `dialog_window` before it is placed) times [`CASCADE_STEP`]; nothing for the first.
 fn cascade_offset(ctx: &egui::Context, key: egui::Id) -> egui::Vec2 {
     let k = ctx.data(|d| d.get_temp::<usize>(key.with("cascade")).unwrap_or(0)) as f32;
-    let along = if crate::i18n::rtl() { -1.0 } else { 1.0 };
+    let along = if crate::direction::mirrored() {
+        -1.0
+    } else {
+        1.0
+    };
     vec2(along * CASCADE_STEP * k, CASCADE_STEP * k)
 }
 
@@ -4027,7 +4031,7 @@ impl FileInfo {
                     // i18n: Download File Info: label before the file's name (its folder is in Save to, above)
                     lay.name_label.draw(&p, o, crate::i18n::t("File name"));
                     let name_rc = lay.name.translate(v);
-                    let name_box = winui::edit(ui, name_rc, &mut self.split.name, true, false);
+                    let name_box = winui::name_edit(ui, name_rc, &mut self.split.name, true);
                     let name_box = name_box.on_hover_text(whole.as_str());
                     // Opened, the keys are in File name (the name is what one changes here).
                     if !self.focused {
@@ -4603,7 +4607,7 @@ impl FileInfo {
                 let probing = shown_info.is_none();
                 let name_g = kit::layout(
                     ui,
-                    &crate::i18n::isolate(&name),
+                    &crate::i18n::file_name(&name),
                     Type::BodyLarge.font(),
                     t.on_surface,
                     text_w,
@@ -6039,13 +6043,13 @@ impl GroupDone {
                     );
                     for (k, f) in self.failed.iter().take(FAILED_SHOWN).enumerate() {
                         let line = if f.error.is_empty() {
-                            crate::i18n::isolate(&f.name)
+                            crate::i18n::file_name(&f.name)
                         } else {
                             crate::i18n::fmt(
                                 // i18n: one failed download in the summary of a group of downloads: {name} its file name, {error} why it failed
                                 crate::i18n::t("{name}: {error}"),
                                 &[
-                                    ("name", &crate::i18n::isolate(&f.name)),
+                                    ("name", &crate::i18n::file_name(&f.name)),
                                     ("error", &f.error),
                                 ],
                             )
@@ -7126,7 +7130,7 @@ it from Mister Download Manager list of downloads?",
                             "Are you sure you want to delete \"{name}\" from Mister Download Manager list of downloads?",
                         ),
                         // A file name keeps its own direction (an Arabic one reads right to left).
-                        &[("name", &crate::i18n::isolate(&name))],
+                        &[("name", &crate::i18n::file_name(&name))],
                     )
                 } else {
                     // Two or more (one download has its own sentences above); the singular form
@@ -8117,7 +8121,7 @@ fn opens_as(path: &Path) -> PathBuf {
 /// Why a download's file isn't where MDM saved it, when it was dragged out of Download complete
 /// (#869) or the list (#1210) to a place MDM couldn't learn.
 fn moved_away_text(path: &Path) -> String {
-    let name = crate::i18n::isolate(&path.file_name().unwrap_or_default().to_string_lossy());
+    let name = crate::i18n::file_name(&path.file_name().unwrap_or_default().to_string_lossy());
     crate::i18n::fmt(
         crate::i18n::t(
             "{file} was moved elsewhere by dragging it out of MDM, and MDM couldn't learn where. Look for it where you dropped it.",
@@ -8128,7 +8132,7 @@ fn moved_away_text(path: &Path) -> String {
 
 /// That a download's file isn't where MDM saved it any more.
 pub fn gone_text(path: &Path) -> String {
-    let name = crate::i18n::isolate(&path.file_name().unwrap_or_default().to_string_lossy());
+    let name = crate::i18n::file_name(&path.file_name().unwrap_or_default().to_string_lossy());
     crate::i18n::fmt(
         crate::i18n::t(
             "{file} is no longer where it was saved (moved or deleted). Redownload, in its right-click menu, gets it again.",
@@ -8149,7 +8153,7 @@ fn hand_over(
     moved_away: bool,
     hand: impl FnOnce(&Path) -> Result<(), String>,
 ) -> bool {
-    let name = crate::i18n::isolate(&path.file_name().unwrap_or_default().to_string_lossy());
+    let name = crate::i18n::file_name(&path.file_name().unwrap_or_default().to_string_lossy());
     let failed = if !path.exists() && moved_away {
         moved_away_text(path)
     } else if !path.exists() {
@@ -8285,7 +8289,7 @@ pub fn preview_stream(part: &Path, file: &Path, link: bool) {
 pub fn cannot_preview_video(file: &str, why: &mdm_tools::video::NoPreview) {
     use mdm_tools::streams::Helper;
     use mdm_tools::video::NoPreview;
-    let name = crate::i18n::isolate(file);
+    let name = crate::i18n::file_name(file);
     let reason = match why {
         NoPreview::NotYet => crate::i18n::fmt(
             crate::i18n::t("{file} isn't there: nothing of it is on the disk yet."),
@@ -8342,7 +8346,7 @@ fn preview_part(part: PathBuf, file: &Path, link: bool) {
         .unwrap_or_default();
     let file = file.to_owned();
     crate::launch::spawn("preview", move || {
-        let name = crate::i18n::isolate(&part.file_name().unwrap_or_default().to_string_lossy());
+        let name = crate::i18n::file_name(&part.file_name().unwrap_or_default().to_string_lossy());
         let failed = if !part.exists() {
             crate::i18n::fmt(
                 // i18n: Preview of a download with no data on the disk yet (or already finished)
@@ -8532,7 +8536,7 @@ impl Duplicate {
                 let name = if self.file {
                     crate::i18n::ltr(&self.name)
                 } else {
-                    crate::i18n::isolate(&self.name)
+                    crate::i18n::file_name(&self.name)
                 };
                 let (rect, cut) =
                     winui::text_fit(&p, o.x + 11.0, o.y + 39.0, &name, ink, o.x + 449.0);
@@ -9049,15 +9053,15 @@ impl Choice {
                     &self.heading,
                     right - (o.x + 20.0),
                 );
-                for line in &heads {
-                    winui::text_font(
-                        &p,
-                        winui::tahoma_title(),
-                        o.x + 20.0,
-                        o.y + y,
-                        line,
-                        winui::TEXT(),
-                    );
+                let pens = winui::line_pens(
+                    &p,
+                    &winui::tahoma_title(),
+                    &self.heading,
+                    &heads,
+                    o.x + 20.0,
+                );
+                for (line, x) in heads.iter().zip(pens) {
+                    winui::text_font(&p, winui::tahoma_title(), x, o.y + y, line, winui::TEXT());
                     y += 22.0;
                 }
                 winui::readable(
@@ -9973,7 +9977,7 @@ impl ConfirmDelete {
         use crate::phonekit::{self as kit, AskOut, Row, Trailing};
         let n = self.ids.len() as u64;
         let (ink, _, _) = phone_inks();
-        let name = crate::i18n::isolate(&self.name);
+        let name = crate::i18n::file_name(&self.name);
         let lines: Vec<(&str, egui::Color32)> = if n == 1 {
             vec![(name.as_str(), ink)]
         } else {
@@ -10039,7 +10043,7 @@ impl Duplicate {
         let name = if self.file {
             crate::i18n::ltr(&self.name)
         } else {
-            crate::i18n::isolate(&self.name)
+            crate::i18n::file_name(&self.name)
         };
         use crate::app::phone::Ico;
         use crate::phonekit::Trailing;
@@ -10254,7 +10258,7 @@ impl Complete {
         let name = self
             .path
             .file_name()
-            .map(|n| crate::i18n::isolate(&n.to_string_lossy()))
+            .map(|n| crate::i18n::file_name(&n.to_string_lossy()))
             .unwrap_or_default();
         let folder = self
             .path
@@ -10326,7 +10330,7 @@ impl GroupDone {
             .failed
             .iter()
             .take(FAILED_SHOWN)
-            .map(|f| format!("{}: {}", crate::i18n::isolate(&f.name), f.error))
+            .map(|f| format!("{}: {}", crate::i18n::file_name(&f.name), f.error))
             .collect();
         let mut lines = vec![(done.as_str(), ink), (failed.as_str(), error)];
         for n in &named {
