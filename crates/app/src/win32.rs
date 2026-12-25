@@ -1001,6 +1001,89 @@ mod session_end_tests {
     }
 }
 
+/// Wait for `later` (the crash monitor's thread that hears MDM) once the report window is closed,
+/// serving this thread's windows meanwhile. eframe keeps winit's event loop for the thread's life,
+/// and with it winit's own top-level window: unserved, it would hold up every program that sends
+/// a message to all windows and waits for the answers. Sleeps until a message or the thread's end.
+#[allow(unsafe_code)]
+pub fn wait_without_window(later: std::thread::JoinHandle<()>) -> std::thread::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::INFINITE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    };
+    let thread = later.as_raw_handle() as HANDLE;
+    loop {
+        // SAFETY: this thread's own message loop, and a wait on the handle `later` keeps open.
+        let woke = unsafe {
+            let mut msg: MSG = zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+            MsgWaitForMultipleObjects(1, &thread, 0, INFINITE, QS_ALLINPUT)
+        };
+        // One past the handles: a message. Else the thread ended (or the wait failed: joined).
+        if woke != WAIT_OBJECT_0 + 1 {
+            return later.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod wait_without_window_tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, SMTO_NORMAL, SendMessageTimeoutW, WM_NULL, WS_POPUP,
+    };
+
+    /// #3407: the crash monitor's thread, its report window closed, still answers for the
+    /// top-level window that stays on it, and goes on when the thread it waits for ends.
+    #[test]
+    fn a_window_left_behind_is_answered_for_until_the_wait_ends() {
+        let (window, its) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let monitor = std::thread::spawn(move || {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: a hidden window of the system's own class, on this thread, off the
+            // screens; it goes with the thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP,
+                    -20000,
+                    -20000,
+                    10,
+                    10,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            window.send(hwnd as usize).unwrap();
+            wait_without_window(std::thread::spawn(move || {
+                let _ = ended.recv();
+            }))
+        });
+        let hwnd = its.recv().unwrap() as HWND;
+        assert!(!hwnd.is_null());
+        for n in 0..3 {
+            let mut result = 0;
+            // SAFETY: a message without content to the window above; `result` outlives the call,
+            // which fails after 10 s without an answer.
+            let answered = unsafe {
+                SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_NORMAL, 10_000, &mut result)
+            };
+            assert_ne!(answered, 0, "message {n} wasn't answered in 10 s");
+        }
+        drop(end);
+        assert!(monitor.join().unwrap().is_ok());
+    }
+}
+
 /// The system's double-click time (Control Panel → Mouse): a tray icon's double click is two
 /// clicks within it (#1365).
 pub fn double_click_time() -> std::time::Duration {
@@ -12210,8 +12293,49 @@ pub fn open_in(program: &std::path::Path, url: &str) {
     let program = program.to_owned();
     let url = url.to_owned();
     crate::launch::spawn("open browser", move || {
-        let _ = std::process::Command::new(program).arg(url).spawn();
+        let mut cmd = std::process::Command::new(&program);
+        if let Err(e) = crate::launch::start(cmd.arg(url)) {
+            tracing::warn!("{} didn't start: {e}", program.display());
+        }
     });
+}
+
+#[cfg(test)]
+mod stale_handle_tests {
+    use std::process::{Command, Stdio};
+
+    /// MDM given standard handles that aren't handles starts other programs, itself again among
+    /// them (#2733). In a process of its own: they are the whole process's.
+    #[test]
+    fn a_program_starts_with_stale_standard_handles() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "win32::stale_handle_tests::stale_handles_host",
+                "--ignored",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        // It ran, and its start worked.
+        assert!(text.contains("1 passed"), "{}: {text}", out.status);
+    }
+
+    /// The process of the test above, never run by itself.
+    #[test]
+    #[ignore = "run by a_program_starts_with_stale_standard_handles, in a process of its own"]
+    fn stale_handles_host() {
+        use windows_sys::Win32::System::Console::{STD_INPUT_HANDLE, SetStdHandle};
+        // SAFETY: only this process's own record of the handle changes: a value no handle has.
+        // Nothing here reads from it.
+        assert!(unsafe { SetStdHandle(STD_INPUT_HANDLE, 0x7fff_fff0_usize as *mut _) } != 0);
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        // It starts and ends at once: no test has that name.
+        again.args(["--exact", "none"]);
+        let mut child = crate::launch::start(&mut again).expect("started");
+        assert!(child.wait().unwrap().success());
+    }
 }
 
 /// Windows' Group Policy "Do not preserve zone information in file attachments" (#813), as
@@ -12941,10 +13065,11 @@ pub fn open_power_options() {
     }
     use std::os::windows::process::CommandExt;
     crate::launch::spawn("power options", move || {
-        let _ = std::process::Command::new("control.exe")
-            .arg("powercfg.cpl,,3")
-            .creation_flags(0x0800_0000)
-            .spawn();
+        let mut cmd = std::process::Command::new("control.exe");
+        cmd.arg("powercfg.cpl,,3").creation_flags(0x0800_0000);
+        if let Err(e) = crate::launch::start(&mut cmd) {
+            tracing::warn!("power options didn't open: {e}");
+        }
     });
 }
 
@@ -13124,7 +13249,10 @@ pub fn text_rasterizer(
                 glyphs.lock().ok()?.glyph(req, rtl, smooth)
             },
         )
-        .with_priority(egui::epaint::text::FontPriority::Highest),
+        .with_priority(egui::epaint::text::FontPriority::Highest)
+        // The smooth look's widths have fractions: its letters go between two pixels too, or some
+        // of a word touch and others stand apart (#2729).
+        .with_subpixel_positioning(smooth),
     )
 }
 
@@ -14099,6 +14227,41 @@ mod classic_text_tests {
         let moved = g.glyph(&shifted, false, true).unwrap();
         assert_eq!(moved.advance_px, smooth.advance_px);
         assert_ne!(moved.bitmap.image.pixels, smooth.bitmap.image.pixels);
+    }
+
+    /// #2729: at 100 % a smooth word's letters are drawn where they are laid out: rounded to whole
+    /// pixels, "advanced" had a gap in one place and letters touching in another. The classic
+    /// look's widths are whole pixels, and so are its letters' places.
+    #[test]
+    fn smooth_letters_are_asked_for_between_two_pixels() {
+        let dir = std::env::var_os("WINDIR")
+            .map(|w| std::path::PathBuf::from(w).join("Fonts"))
+            .unwrap();
+        for smooth in [false, true] {
+            let r = super::text_rasterizer(dir.clone(), false, smooth).unwrap();
+            assert_eq!(r.subpixel_positioning, smooth);
+        }
+        // A whole pixel asked is the same picture one pixel further, and between the two the ink
+        // goes on to the right. How far isn't measured: the greys aren't linear.
+        let mut g = glyphs();
+        let f = FontFamily::Name("tahoma".into());
+        let mut drawn = |offset: f32| {
+            let mut asked = req("l", &f, 11.0);
+            asked.subpixel_offset_px = offset;
+            let b = g.glyph(&asked, false, true).unwrap().bitmap;
+            let (mut sum, mut at) = (0.0, 0.0);
+            for (i, p) in b.image.pixels.iter().enumerate() {
+                let ink = f32::from(p.a());
+                sum += ink;
+                at += ink * ((i % b.image.size[0]) as f32 + b.offset_px.x);
+            }
+            (b, at / sum)
+        };
+        let [(start, a), (_, b), (_, c), (_, d), (whole, e)] =
+            [0.0, 0.25, 0.5, 0.75, 1.0].map(&mut drawn);
+        assert!(a < b && b < c && c < d && d < e, "{:?}", [a, b, c, d, e]);
+        assert_eq!(whole.image.pixels, start.image.pixels);
+        assert_eq!(whole.offset_px.x, start.offset_px.x + 1.0);
     }
 
     #[test]
@@ -16097,15 +16260,12 @@ pub mod netcheck {
         let system = std::env::var_os("SystemRoot")
             .map(|r| Path::new(&r).join("System32").join("control.exe"))
             .unwrap_or_else(|| "control.exe".into());
-        if let Err(e) = std::process::Command::new(system)
-            .args([
-                "/name",
-                "Microsoft.WindowsFirewall",
-                "/page",
-                "pageConfigureApps",
-            ])
-            .spawn()
-        {
+        if let Err(e) = crate::launch::start(std::process::Command::new(system).args([
+            "/name",
+            "Microsoft.WindowsFirewall",
+            "/page",
+            "pageConfigureApps",
+        ])) {
             tracing::warn!("network check: Windows Firewall's allowed apps didn't open: {e}");
         }
     }

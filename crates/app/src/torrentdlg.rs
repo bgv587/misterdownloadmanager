@@ -417,11 +417,17 @@ impl TorrentDialog {
     /// The clipboard's magnet link in the box, when it holds one and the box is still empty
     /// (nothing typed meanwhile); whether it was put there (and is to be looked up).
     fn fill_from_clipboard(&mut self, clip: &str) -> bool {
-        let fill = self.source.is_empty() && Source::magnet(clip).is_some();
-        if fill {
-            clip.trim().clone_into(&mut self.source);
+        if !self.source.is_empty() {
+            return false;
         }
-        fill
+        // Looked up at once, so not a bare hash, which may be a Git commit's id (#2738).
+        let magnet = match crate::infohash::named(clip) {
+            Some(magnet) => magnet,
+            None if Source::magnet(clip).is_some() => clip.trim().to_owned(),
+            None => return false,
+        };
+        self.source = magnet;
+        true
     }
 
     /// Add trackers answered yes (#2738): the list's torrent (its info hash) and the trackers to
@@ -481,8 +487,8 @@ impl TorrentDialog {
             crate::i18n::t("Excluded file names"),
             // i18n: Excluded names: above the multi-line box; keep *.lnk and *.exe as they are
             crate::i18n::t("Files named like these start unticked (*.lnk, *.exe), one a line:"),
-            // i18n: Excluded names: under the box; they apply to every torrent added from now on, RSS rules included
-            crate::i18n::t("For every torrent added from now on; RSS rules leave these files out."),
+            // i18n: Excluded names: under the box; they apply to every torrent added from now on, also those added without the Add torrent window (RSS rules, the watched folder, magnet links from Link grabber or a phone)
+            crate::i18n::t("For every torrent added from now on, also those added without asking."),
             "torrent-excluded-names",
             true,
         ) {
@@ -496,6 +502,10 @@ impl TorrentDialog {
     }
 
     fn look_up(&mut self, rt: &tokio::runtime::Handle, ctx: &egui::Context) {
+        // A bare info hash (#2738) shows as the magnet link it is looked up as.
+        if let Some(magnet) = crate::infohash::typed(&self.source) {
+            self.source = magnet;
+        }
         let text = self.source.trim().to_owned();
         let magnet = Source::magnet(&text);
         self.from_magnet = magnet.is_some();
@@ -808,7 +818,8 @@ impl TorrentDialog {
             self.files = None;
             return;
         };
-        let tree = file_tree(meta, self.create_subfolder, &self.chosen, &self.levels);
+        let mut tree = file_tree(meta, self.create_subfolder, &self.chosen, &self.levels);
+        mark_excluded(&mut tree, meta, &self.excluded);
         match &mut self.files {
             Some(view) => view.replace(tree),
             None => {
@@ -2728,14 +2739,7 @@ impl TorrentSettings {
         }
         if let Some((e, d)) = &mut self.phone_dialog {
             let e = *e;
-            let mut out = kit::dialog(
-                ctx,
-                kit::on_top(ctx, egui::Id::unique("phone-torrent-settings-dialog")),
-                d,
-            );
-            if out == DialogOut::Open && kit::back_pressed(ctx) {
-                out = DialogOut::Cancelled;
-            }
+            let out = kit::dialog(ctx, egui::Id::unique("phone-torrent-settings-dialog"), d);
             match out {
                 DialogOut::Text(s) => {
                     match e {
@@ -2752,11 +2756,7 @@ impl TorrentSettings {
         }
         if let Some((at, f)) = &mut self.phone_form {
             let at = *at;
-            match kit::form_sheet(
-                ctx,
-                kit::on_top(ctx, egui::Id::unique("phone-torrent-settings-form")),
-                f,
-            ) {
+            match kit::form_sheet(ctx, egui::Id::unique("phone-torrent-settings-form"), f) {
                 FormOut::Open => {}
                 FormOut::Cancelled => self.phone_form = None,
                 FormOut::Delete => {
@@ -3258,6 +3258,19 @@ impl AddPeers {
             false,
         )
     }
+}
+
+/// Marks the files the excluded names `names` leave out, by their path inside the torrent (the
+/// tree's own may start with the torrent's name).
+fn mark_excluded(tree: &mut crate::phonefiletree::FileTree, meta: &Meta, names: &[String]) {
+    let ex = crate::filematch::Excluded::new(names);
+    tree.mark_excluded(
+        meta.files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| ex.excludes(&f.path))
+            .map(|(i, _)| i),
+    );
 }
 
 /// The torrent's files as the shared tree (phonefiletree.rs): folders first, then files, each
