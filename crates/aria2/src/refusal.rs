@@ -65,7 +65,6 @@ const REASONS: &[&str] = &[
     "an HTTP proxy's address (host:port)",
     "file numbers, as 1,3-5",
     "not a header's name",
-    "not an option of a download",
     "the value is too long or not one line",
     "the value must be a string",
     "this option can't be changed here",

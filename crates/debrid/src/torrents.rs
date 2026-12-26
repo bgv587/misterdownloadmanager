@@ -575,6 +575,9 @@ impl RemoteTorrent {
                         if let Some(d) = &self.shared.lock().unwrap().current {
                             d.cancel();
                         }
+                        // Ready on every turn from now on: without a pause, the loop keeps the
+                        // worker the file needs to end.
+                        tokio::time::sleep(Duration::from_millis(1)).await;
                     }
                 }
                 let sh = self.shared.lock().unwrap();

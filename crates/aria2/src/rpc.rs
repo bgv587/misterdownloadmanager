@@ -1190,7 +1190,7 @@ mod tests {
                 one("aria2.addUri", json!(["token:private-guess", [url]])),
                 "aria2.addUri: a wrong secret",
             ),
-            // An option's value, its name, one aria2 doesn't have.
+            // An option's value, its name.
             (
                 add(json!({"dir": "private-folder"})),
                 "aria2.addUri, option dir: a folder's whole path",
@@ -1202,10 +1202,6 @@ mod tests {
             (
                 add(json!({"split": "private-9999"})),
                 "aria2.addUri, option split: a number from 1 to 128",
-            ),
-            (
-                add(json!({"private-option": "x"})),
-                "aria2.addUri: not an option of a download",
             ),
             (
                 add(json!({"gid": "00000000000000a1"})),
@@ -1355,7 +1351,7 @@ mod tests {
             json!([["file:///etc/passwd"]]),
             json!([["sftp://a.example/x"]]),
             json!(["https://a.example/not-in-an-array"]),
-            json!([["https://a.example/"], {"bad-option": "1"}]),
+            json!([["https://a.example/"], {"split": "0"}]),
         ] {
             assert_eq!(
                 call(&app, "aria2.addUri", bad.clone())["error"]["code"],

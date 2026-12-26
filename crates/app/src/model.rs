@@ -1251,7 +1251,7 @@ fn without_queries(text: &str) -> String {
         out.push_str(&rest[..at]);
         let addr = &rest[at..];
         let end = addr
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '>' | ']'))
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '>' | ']'))
             .unwrap_or(addr.len());
         let (url, after) = addr.split_at(end);
         match url.find(['?', '#']) {
@@ -3817,8 +3817,8 @@ mod tests {
             "error sending request for url (https://cdn.example/v/1.m3u8?…): 414"
         );
         assert_eq!(
-            super::without_queries("http://a.example/x#frag and https://b.example/y"),
-            "http://a.example/x?… and https://b.example/y"
+            super::without_queries("http://a.example/Don't#frag and https://b.example/y"),
+            "http://a.example/Don't?… and https://b.example/y"
         );
         assert_eq!(
             super::without_queries("HTTP Error 414: URI Too Long"),

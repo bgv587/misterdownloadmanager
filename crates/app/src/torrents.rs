@@ -913,6 +913,8 @@ pub struct Host {
     /// one.
     writing: Arc<Mutex<()>>,
     initializing: Arc<Mutex<HashMap<String, OwnershipReady>>>,
+    /// Each torrent's turn, by info hash (`turn`).
+    turns: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 type OwnershipReady = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
@@ -1061,9 +1063,21 @@ impl Host {
             recording: Default::default(),
             writing: Default::default(),
             initializing: Arc::new(Mutex::new(HashMap::new())),
+            turns: Default::default(),
         };
         host.set_config(wanted);
         host
+    }
+
+    /// The torrent's turn: a run holds it from its start until it has stopped, a delete while it
+    /// works. The next one waits for it, beside the window, so the last click wins whatever an
+    /// older start still does.
+    async fn turn(&self, hash: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = (self.turns.lock().unwrap())
+            .entry(hash.to_owned())
+            .or_default()
+            .clone();
+        turn.lock_owned().await
     }
 
     /// Do `act` on `spec`'s torrent, in the background; its outcome comes back through
@@ -2098,6 +2112,8 @@ impl Host {
                 if let Some(owner) = &spec.ownership {
                     host.ownership_ready(owner).await?;
                 }
+                // A start stopped just before may still be making its files.
+                let _turn = host.turn(&spec.hash).await;
                 let session = host.cell.lock().await.clone();
                 let data = data.ok_or_else(|| crate::i18n::t("no data folder").to_owned())?;
                 forget_torrent(
@@ -2703,7 +2719,8 @@ pub struct Run {
     rt: tokio::runtime::Handle,
     hash: String,
     url: url::Url,
-    stopped: Arc<Mutex<bool>>,
+    /// Stop was pressed: the task of its start does it (`Run::start`).
+    stopped: tokio::sync::watch::Sender<bool>,
     /// What it does once finished (D-018, #2577).
     sharing: Sharing,
     /// Where it tells it finished waiting for "Keep sharing?" (`Host::waiting`).
@@ -2786,7 +2803,12 @@ impl Run {
         let waiting = host.waiting.clone();
         let (out, host, spec2, own2) = (state.clone(), host.clone(), spec.clone(), own.clone());
         let order2 = order.clone();
+        let (stopped, mut stop) = tokio::sync::watch::channel(false);
         rt.spawn(async move {
+            let _turn = host.turn(&spec2.hash).await;
+            if *stop.borrow() {
+                return;
+            }
             let res = async {
                 let swapped = prepare_storage(&host, &spec2, &dest, protected).await?;
                 let t = host.session(known).await?;
@@ -2808,9 +2830,13 @@ impl Run {
                 if t.has(&spec2.hash) {
                     // Its order before it asks any peer for a piece.
                     let _ = t.set_order(&spec2.hash, *order2.lock().unwrap());
-                    t.resume(&spec2.hash)
-                        .await
-                        .map_err(|e| crate::errors::torrent(&e))?;
+                    tokio::select! {
+                        done = t.resume(&spec2.hash) => {
+                            done.map_err(|e| crate::errors::torrent(&e))?;
+                        }
+                        // It waits for a check to end; a stop doesn't.
+                        Ok(_) = stop.wait_for(|s| *s) => {}
+                    }
                 } else {
                     let bytes = read_kept(&spec2.hash).await?;
                     t.add(
@@ -2831,7 +2857,21 @@ impl Run {
             }
             .await;
             match res {
-                Ok(t) => become_ready(&t, &spec2.hash, &out, &own2, &order2, &priorities2),
+                Ok(t) => {
+                    become_ready(&t, &spec2.hash, &out, &own2, &order2, &priorities2);
+                    // Not stopped but over (complete, say): the torrent stays as it is.
+                    if stop.wait_for(|s| *s).await.is_err() {
+                        return;
+                    }
+                    let finished = t
+                        .seen(&spec2.hash)
+                        .is_some_and(|s| s.phase == Phase::Finished);
+                    let _ = if finished {
+                        t.release(&spec2.hash).await
+                    } else {
+                        t.pause(&spec2.hash).await
+                    };
+                }
                 Err(e) => *out.lock().unwrap() = RunState::Failed(e),
             }
         });
@@ -2840,7 +2880,7 @@ impl Run {
             rt: rt.clone(),
             hash: spec.hash.clone(),
             url,
-            stopped: Arc::new(Mutex::new(false)),
+            stopped,
             sharing,
             waiting,
             folder: spec.folder.clone(),
@@ -2905,7 +2945,7 @@ impl Run {
             checksum_warning: None,
             mirrors: Vec::new(),
         };
-        if *self.stopped.lock().unwrap() {
+        if *self.stopped.borrow() {
             s.state = State::Cancelled;
             if let Some(st) = self.session().and_then(|t| t.seen(&self.hash)) {
                 s.downloaded = st.done;
@@ -2999,16 +3039,7 @@ impl Run {
 
     /// Stop: a completed run leaves the session; an incomplete one pauses to resume later.
     pub fn cancel(&self) {
-        *self.stopped.lock().unwrap() = true;
-        if let Some(t) = self.session() {
-            if t.seen(&self.hash)
-                .is_some_and(|s| s.phase == Phase::Finished)
-            {
-                self.release_in_background(&t);
-            } else {
-                self.pause_in_background(&t);
-            }
-        }
+        self.stopped.send_replace(true);
     }
 
     /// This torrent's own download limit (#39: not every torrent's): now if it is in the
@@ -3582,7 +3613,7 @@ mod tests {
             rt: tokio::runtime::Handle::current(),
             hash: hash.clone(),
             url: magnet_url(&hash, "Set"),
-            stopped: Arc::new(Mutex::new(false)),
+            stopped: tokio::sync::watch::Sender::new(false),
             sharing: Sharing::Stop,
             waiting: Arc::default(),
             folder: tmp.path().join("out"),
@@ -3706,7 +3737,7 @@ mod tests {
                 rt: tokio::runtime::Handle::current(),
                 hash: self.hash.clone(),
                 url: item.url.clone(),
-                stopped: Arc::new(Mutex::new(false)),
+                stopped: tokio::sync::watch::Sender::new(false),
                 sharing: Sharing::Stop,
                 waiting: Arc::default(),
                 folder: self.tmp.path().join("out"),
@@ -3786,6 +3817,80 @@ mod tests {
         }
         assert!(compared > 0, "no byte came for long");
         assert!(off.is_empty(), "bytes a second: {off:#?}");
+    }
+
+    /// Stopped while it is still starting, a torrent really stops, and the last click wins,
+    /// whatever the stopped start does late: Stop; Stop, Resume; Stop, Resume, Stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_torrent_stopped_while_it_starts_ends_as_last_clicked() {
+        use futures::FutureExt;
+        let data = format!("mdm-torrent-stop-tests-{}", std::process::id());
+        mdm_ipc::set_data_dir(std::env::temp_dir().join(data));
+        let pair = Pair::new().await;
+        save_torrent(&pair.hash, &pair.bytes).unwrap();
+        let (host, rt) = (Host::new(None), tokio::runtime::Handle::current());
+        *host.cell.lock().await = Some(pair.session.clone());
+        let phase = || pair.session.stats(&pair.hash).ok().map(|s| s.phase);
+        let within = async |clicks: i32, what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !done() {
+                let late = std::time::Instant::now() > deadline;
+                assert!(!late, "{clicks} clicks: not {what} but {:?}", phase());
+                // sleep-ok: a pause between polls, under the deadline above
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        for clicks in 1..=3 {
+            let folder = pair.tmp.path().join(format!("out{clicks}"));
+            let (url, file) = (magnet_url(&pair.hash, "Set"), folder.join("a.bin"));
+            let mut item =
+                crate::model::Item::new(1, url, file.clone(), crate::model::Category::General);
+            let spec = item.torrent.insert(a_spec());
+            (spec.hash, spec.folder) = (pair.hash.clone(), folder);
+            let start = || {
+                let known = HashSet::new();
+                Run::start(&host, &rt, &item, known, None, Sharing::Keep, Vec::new())
+            };
+            // In the middle of its start: its file is made, the session isn't there yet.
+            let session = host.cell.lock().await;
+            let mut run = start();
+            within(clicks, "started", &|| file.exists()).await;
+            for click in 1..=clicks {
+                if click == 2 {
+                    let turn = host.turn(&pair.hash).now_or_never();
+                    assert!(turn.is_none(), "a start still at work let go of its turn");
+                    run = start();
+                } else {
+                    run.cancel();
+                }
+            }
+            drop(session);
+            let last = if clicks == 2 {
+                within(clicks, "ready", &|| run.session().is_some()).await;
+                Phase::Downloading
+            } else {
+                Phase::Paused
+            };
+            within(clicks, "as last clicked", &|| phase() == Some(last)).await;
+            // Its row let go of it, stopped or not: it stays so, and the start stopped before
+            // its turn (3 clicks) did nothing.
+            let state = run.state.clone();
+            drop(run);
+            drop(host.turn(&pair.hash).await);
+            assert_eq!(phase(), Some(last), "{clicks} clicks, then left alone");
+            let started = !matches!(*state.lock().unwrap(), RunState::Starting);
+            assert_eq!(started, clicks < 3, "{clicks} clicks");
+            pair.session.remove(&pair.hash, false).await.unwrap();
+            if clicks == 2 {
+                // Complete, started by hand to share: stopped, it leaves the session.
+                std::fs::copy(pair.tmp.path().join("source/a.bin"), &file).unwrap();
+                let run = start();
+                within(clicks, "shared", &|| run.snapshot().state == State::Done).await;
+                run.cancel();
+                within(clicks, "out of the session", &|| phase().is_none()).await;
+            }
+        }
+        pair.stop().await;
     }
 
     /// #3670: with pieces that take 8 s each, the speed shown is the one the bytes arrive at from
@@ -3980,6 +4085,8 @@ mod tests {
         let file = tmp.path().join("same-hash.torrent");
         std::fs::write(&file, b"old metadata").unwrap();
         let dest = spec.folder.join("README.txt");
+        // A start of it, stopped just before, still at work.
+        let turn = host.turn(&spec.hash).await;
         host.start_delete(
             &tokio::runtime::Handle::current(),
             DeleteRequest {
@@ -3999,13 +4106,19 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(file.exists(), "old delete is held before touching metadata");
         ready.send_replace(Some(Ok(())));
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while host.busy(&spec.hash) {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let over = async |millis| {
+            tokio::time::timeout(std::time::Duration::from_millis(millis), async {
+                while host.busy(&spec.hash) {
+                    // sleep-ok: a pause between polls, under the deadline above
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+        };
+        assert!(over(200).await.is_err(), "it didn't wait for the start");
+        assert!(file.exists(), "the start may still read the metadata");
+        drop(turn);
+        over(5000).await.unwrap();
         assert!(!file.exists());
         assert!(host.deletion_claims().is_empty());
         std::fs::write(&file, b"new add's metadata").unwrap();

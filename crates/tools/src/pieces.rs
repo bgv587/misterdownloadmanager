@@ -1026,7 +1026,10 @@ struct Run {
     max_retries: u32,
     retry_delay: Duration,
     relist: Relist,
-    relisted: tokio::sync::Mutex<(u32, Option<Instant>)>,
+    /// How many lists each piece was refused in, and when the last new list didn't help.
+    relisted: tokio::sync::Mutex<(HashMap<usize, u32>, Option<Instant>)>,
+    /// The lists in which skipped pieces were first gone. With five, a gone piece asks for no more.
+    in_vain: Mutex<BTreeSet<u64>>,
     /// A part was answered with the whole file (the log says so once).
     whole_for_parts: AtomicBool,
 }
@@ -1185,6 +1188,7 @@ pub async fn download(
         retry_delay: opts.retry_delay,
         relist,
         relisted: Default::default(),
+        in_vain: Default::default(),
         whole_for_parts: AtomicBool::new(false),
     });
     let mut set = tokio::task::JoinSet::new();
@@ -1494,7 +1498,7 @@ async fn connection(run: Arc<Run>, c: usize) -> Result<(), PieceError> {
                 }
                 Err(PieceError::Dead(e)) => {
                     run.shared.note(format!("Piece {}: {e}", i + 1));
-                    if !relist(&run, generation).await {
+                    if !relist(&run, i, generation).await {
                         return Err(PieceError::Dead(e));
                     }
                 }
@@ -1522,7 +1526,7 @@ async fn connection(run: Arc<Run>, c: usize) -> Result<(), PieceError> {
                         }
                         return Err(PieceError::Refused(format!("piece {}: {e}", i + 1)));
                     }
-                    if relist(&run, generation).await {
+                    if relist(&run, i, generation).await {
                         continue;
                     }
                     if first {
@@ -1541,10 +1545,18 @@ async fn connection(run: Arc<Run>, c: usize) -> Result<(), PieceError> {
                     if !listed_again {
                         gone_in.get_or_insert(generation);
                         run.shared.note(format!("Piece {}: {e}", i + 1));
-                        if relist(&run, generation).await {
+                        // Pieces missing here and there don't cost a look-up each: five in vain
+                        // in a run.
+                        let in_vain = run.in_vain.lock().unwrap().len();
+                        if in_vain < 5 && relist(&run, i, generation).await {
                             continue;
                         }
                     }
+                    // Stopped while the list was asked for: not missing, the next run asks for it.
+                    if run.cancel.is_cancelled() {
+                        return Err(PieceError::Stopped);
+                    }
+                    run.in_vain.lock().unwrap().extend(gone_in);
                     let why = match listed_again {
                         true => "in the new list too",
                         false => "and no new list came",
@@ -1621,22 +1633,26 @@ fn numbers(pieces: &[usize]) -> String {
     n.join(", ")
 }
 
-/// The list asked of yt-dlp again after a refused piece of list `generation` (once for all
-/// connections; at most 5 times, and not within 10 s of one that didn't help). True when there
-/// is a newer list to try.
-async fn relist(run: &Run, generation: u64) -> bool {
+/// The list asked of yt-dlp again after piece `i` of list `generation` was refused (once for all
+/// connections; not once 5 new ones refused that piece too, and not within 10 s of one that
+/// didn't help). True when there is a newer list to try.
+async fn relist(run: &Run, i: usize, generation: u64) -> bool {
     let mut asked = run.relisted.lock().await;
+    // Whoever asked for the list: connections all refused end it after 5 lists, not 5 each.
+    let refused = asked.0.entry(i).or_default();
+    *refused += 1;
+    if *refused > 5 {
+        return false;
+    }
     if run.generation.load(Ordering::SeqCst) != generation {
         return true;
     }
-    if asked.0 >= 5
-        || asked
-            .1
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+    if asked
+        .1
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
     {
         return false;
     }
-    asked.0 += 1;
     run.shared
         .note("Asking yt-dlp for the pieces' new addresses".into());
     let relist = run.relist.clone();
@@ -2823,15 +2839,27 @@ mod tests {
         relisted: Option<(Vec<Piece>, bool)>,
         headers: HeaderMap,
     ) -> (Ended, Vec<String>, usize) {
+        let stop = CancellationToken::new();
+        pieces_listed(list, dir, connections, headers, stop, move |_| {
+            let (pieces, secure) = relisted.clone().ok_or_else(|| "listed once".to_owned())?;
+            Ok(NewList { pieces, secure })
+        })
+    }
+
+    /// [`pieces_with`], the `k`-th new list (from 1) being `relist(k)`.
+    fn pieces_listed(
+        list: Vec<Piece>,
+        dir: &Path,
+        connections: u32,
+        headers: HeaderMap,
+        stop: CancellationToken,
+        relist: impl Fn(usize) -> Result<NewList, String> + Send + Sync + 'static,
+    ) -> (Ended, Vec<String>, usize) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let asked = Arc::new(AtomicUsize::new(0));
         let relist: Relist = {
             let asked = asked.clone();
-            Arc::new(move || {
-                asked.fetch_add(1, Ordering::SeqCst);
-                let (pieces, secure) = relisted.clone().ok_or_else(|| "listed once".to_owned())?;
-                Ok(NewList { pieces, secure })
-            })
+            Arc::new(move || relist(asked.fetch_add(1, Ordering::SeqCst) + 1))
         };
         let shared = Arc::new(Shared::default());
         let opts = mdm_engine::Options {
@@ -2846,7 +2874,7 @@ mod tests {
             false,
             opts,
             Arc::new(Limiter::new(None)),
-            CancellationToken::new(),
+            stop,
             shared.clone(),
             relist,
             None,
@@ -3749,6 +3777,132 @@ mod tests {
         assert_eq!(relisted, 1, "{notes:?}");
         rt.block_on(lab.settled());
         assert!(lab.log().iter().all(|e| e.sec_fetch_mode.is_none()));
+    }
+
+    /// `n` pieces, `connections` at a time: piece `i` of new list `k` (0: the first list) has the
+    /// lab's `fault(i, k)`. How it ended, its notes, whether the file has all the pieces that come
+    /// from some list, and how many new lists were asked for.
+    fn expiring_pieces(
+        n: u64,
+        connections: u32,
+        fault: impl Fn(usize, usize) -> Option<(&'static str, &'static str)> + Send + Sync + 'static,
+    ) -> (Ended, Vec<String>, bool, usize) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let lab = rt
+            .block_on(mdm_labserver::LabServer::start(Default::default()))
+            .unwrap();
+        let (served, whole) = lab_playlist(&lab, n, "");
+        let never: Vec<usize> = (0..served.len())
+            .filter(|i| fault(*i, 30).is_some())
+            .collect();
+        let list = move |k| -> Vec<Piece> {
+            let mut list = served.clone();
+            for (i, piece) in list.iter_mut().enumerate() {
+                piece.url.query_pairs_mut().extend_pairs(fault(i, k));
+            }
+            list
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (ended, notes, relisted) = pieces_listed(
+            list(0),
+            dir.path(),
+            connections,
+            HeaderMap::new(),
+            CancellationToken::new(),
+            move |k| match k {
+                ..30 => Ok(NewList {
+                    pieces: list(k),
+                    secure: false,
+                }),
+                _ => Err("asked without end".into()),
+            },
+        );
+        let whole =
+            std::fs::read(dir.path().join("v.ts")).is_ok_and(|got| got == without(&whole, &never));
+        (ended, notes, whole, relisted)
+    }
+
+    /// #2731: a long video on a slow line, whose addresses expire more than five times: each new
+    /// list brings a piece, so the next one is asked for too.
+    #[test]
+    fn addresses_that_expire_again_and_again_are_listed_again() {
+        for status in ["403", "404"] {
+            let (ended, notes, whole, relisted) =
+                expiring_pieces(16, 1, move |i, k| (i > k).then_some(("refuse", status)));
+            assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+            assert!(whole, "{notes:?}");
+            assert_eq!(relisted, 15, "{notes:?}");
+        }
+    }
+
+    /// A piece refused in every list fails the stream after five new ones, however many brought
+    /// other pieces before; pieces missing here and there don't cost a look-up each.
+    #[test]
+    fn a_piece_that_never_comes_is_listed_again_five_times() {
+        // Piece 8, after six lists that brought a piece each.
+        let (ended, notes, _, relisted) =
+            expiring_pieces(16, 1, |i, k| (i > k || i == 7).then_some(("refuse", "403")));
+        assert!(
+            matches!(&ended, Ended::Failed(e) if e.contains("403")),
+            "{ended:?} {notes:?}"
+        );
+        assert_eq!(relisted, 6 + 5, "{notes:?}");
+
+        // Every second piece is gone for good.
+        let (ended, notes, whole, relisted) =
+            expiring_pieces(16, 1, |i, _| (i % 2 == 1).then_some(("refuse", "404")));
+        assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+        assert!(whole, "{notes:?}");
+        assert_eq!(relisted, 5, "{notes:?}");
+
+        // Five that hold no media asked for no list: the addresses that expire then get theirs.
+        let (ended, notes, whole, relisted) = expiring_pieces(16, 1, |i, k| match i {
+            2 | 4 | 6 | 8 | 10 => Some(("picture", "1")),
+            12.. if k == 0 => Some(("refuse", "404")),
+            _ => None,
+        });
+        assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+        assert!(whole, "{notes:?}");
+        assert_eq!(relisted, 1, "{notes:?}");
+
+        // Five gone for good, met at once in one list, are one list in vain, not five: the
+        // addresses that expire later still get theirs.
+        let (ended, notes, whole, _) = expiring_pieces(40, 16, |i, k| {
+            (matches!(i, 1 | 3 | 5 | 7 | 9) || (i >= 32 && k <= 1)).then_some(("refuse", "404"))
+        });
+        assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+        assert!(whole, "{notes:?}");
+    }
+
+    /// Stopped while a new list is asked for: the piece that expired isn't missing, and the
+    /// video that goes on later has it.
+    #[test]
+    fn a_stop_during_a_look_up_loses_no_piece() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let lab = rt
+            .block_on(mdm_labserver::LabServer::start(Default::default()))
+            .unwrap();
+        let (list, whole) = lab_playlist(&lab, 4, "");
+        let mut expired = list.clone();
+        expired[2]
+            .url
+            .query_pairs_mut()
+            .append_pair("refuse", "404");
+        let dir = tempfile::tempdir().unwrap();
+        let stop = CancellationToken::new();
+        let stopped = stop.clone();
+        let (ended, notes, _) =
+            pieces_listed(expired, dir.path(), 1, HeaderMap::new(), stop, move |_| {
+                stopped.cancel();
+                Err("stopped".into())
+            });
+        assert!(matches!(ended, Ended::Stopped), "{ended:?} {notes:?}");
+        let (ended, notes, _) = pieces_of(list, dir.path(), 1, None);
+        assert!(matches!(ended, Ended::Done(_)), "{ended:?} {notes:?}");
+        assert!(
+            std::fs::read(dir.path().join("v.ts")).unwrap() == whole,
+            "{notes:?}"
+        );
     }
 
     /// #3370: the first pieces refused to MDM's own connection with a plain 403 (no Cloudflare

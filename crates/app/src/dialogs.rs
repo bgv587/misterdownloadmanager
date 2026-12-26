@@ -2772,9 +2772,12 @@ struct AddUrlLayout {
 
 impl AddUrlLayout {
     fn for_window() -> Self {
+        let client = [560.0, 115.0];
+        // The rects are made before the window enters its own surface, so they are mirrored here.
+        let _surface = winui::Surface::enter(0.0, client[0]);
         let o = Pos2::ZERO;
         AddUrlLayout {
-            client: [560.0, 115.0],
+            client,
             address_label: egui::pos2(12.0, 25.0),
             address: r(o, 68.0, 11.0, 396.0, 21.0),
             group: Some(r(o, 11.0, 45.0, 453.0, 40.0)),
@@ -11911,6 +11914,44 @@ mod tests {
                 in_box,
                 "{key:?} keeps the focus in the box"
             );
+        }
+    }
+
+    /// Set in the program [`add_url_is_mirrored_whole_in_right_to_left_languages`] starts.
+    const ADD_URL_CHILD: &str = "MDM_TEST_ADD_URL_MIRRORED";
+
+    /// In a right-to-left language OK and Cancel covered "Address" and the "Use authorization"
+    /// box: each box and button starts as far from the window's start edge as in English. In a
+    /// program of its own: the interface language is the whole program's, and other tests read
+    /// English.
+    #[test]
+    fn add_url_is_mirrored_whole_in_right_to_left_languages() {
+        if std::env::var_os(ADD_URL_CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "dialogs::tests::add_url_is_mirrored_whole_in_right_to_left_languages",
+                    "--exact",
+                ])
+                .env(ADD_URL_CHILD, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
+        // How far each box and button starts from the window's start edge, and its width.
+        let places = |code: &str| {
+            crate::i18n::set_lang(Some(code));
+            let at = AddUrlLayout::for_window();
+            let group = at.group.unwrap();
+            [at.address, group, at.login, at.password, at.ok, at.cancel].map(|b| {
+                let end = at.client[0] - b.right();
+                (if crate::i18n::rtl() { end } else { b.left() }, b.width())
+            })
+        };
+        let english = places("en");
+        for code in ["ar", "fa", "he", "ug", "ur"] {
+            assert_eq!(places(code), english, "{code}");
         }
     }
 
