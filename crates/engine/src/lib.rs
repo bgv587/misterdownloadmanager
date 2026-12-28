@@ -11,6 +11,7 @@ pub mod download;
 pub mod fault;
 pub mod folder;
 pub mod ftp;
+pub mod headertext;
 pub mod hfmirror;
 pub mod hosts;
 pub mod hub;

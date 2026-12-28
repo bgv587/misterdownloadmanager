@@ -87,6 +87,18 @@ jobs:
             done
             git commit --no-edit
           fi
+          # `-X ours` can drop an upstream `pub mod x;` added next to one this fork added (for
+          # example `headertext` beside `hfmirror`): put every upstream module declaration back.
+          for lib in $(git ls-tree -r --name-only upstream/main | grep -E '^crates/[^/]+/src/lib\.rs$'); do
+            [ -f "$lib" ] || continue
+            missing=$(comm -23 \
+              <(git show "upstream/main:$lib" | grep -E '^pub mod [A-Za-z0-9_]+;' | sort -u) \
+              <(grep -E '^pub mod [A-Za-z0-9_]+;' "$lib" | sort -u) || true)
+            if [ -n "$missing" ]; then
+              echo "restoring module declarations in $lib: $missing"
+              printf '\n%s\n' "$missing" >> "$lib"
+            fi
+          done
           # Keep this fork's own workflow files: GITHUB_TOKEN may not push changes to
           # .github/workflows, and upstream's workflows are disabled on this fork anyway.
           rm -rf .github/workflows
