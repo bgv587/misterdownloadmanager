@@ -6684,8 +6684,8 @@ impl OptionsDialog {
             }
             Sub::HfMirror => {
                 let choices = [
-                    // i18n: Options → Sites Logins → Hugging Face mirror: every mirror that serves the same file, the default
-                    "Automatic (every mirror that serves the same file)",
+                    // i18n: Options → Sites Logins → Hugging Face mirror: hf-mirror.net by default
+                    "Automatic (hf-mirror.net)",
                     // i18n: Options → Sites Logins → Hugging Face mirror: hf-mirror.net, which serves large files itself
                     "hf-mirror.net (large files stay on the mirror)",
                     // i18n: Options → Sites Logins → Hugging Face mirror: hf-mirror.com
@@ -6738,7 +6738,7 @@ impl OptionsDialog {
                             o.y + 62.0,
                             // i18n: Options → Sites Logins → Hugging Face mirror: what a mirror does and what it never gets
                             crate::i18n::t(
-                                "Parts of a file come from the mirror beside Hugging Face's own address. A mirror is used only once it is shown to serve the same bytes, and it gets no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts.",
+                                "Files of huggingface.co and hf.co are downloaded from the mirror instead of Hugging Face's own address. Mirrors get no login, cookie or Hugging Face token, so a gated repository needs Direct. A mirror sees which files you download. Takes effect the next time a download starts.",
                             ),
                             LIGHT_TEXT(),
                             o.x + 406.0,

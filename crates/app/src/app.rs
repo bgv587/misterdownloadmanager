@@ -7833,16 +7833,19 @@ impl App {
         if !fresh && !self.claim_place(id, show) {
             return;
         }
-        let Some((url, login, context, own_limit, checksum, direct)) = self.item(id).map(|i| {
-            (
-                i.url.clone(),
-                i.login.clone(),
-                i.context.clone(),
-                i.own_limit,
-                i.checksum.clone(),
-                i.direct,
-            )
-        }) else {
+        let Some((url, login, context, own_limit, checksum, direct, state_file)) =
+            self.item(id).map(|i| {
+                (
+                    i.url.clone(),
+                    i.login.clone(),
+                    i.context.clone(),
+                    i.own_limit,
+                    i.checksum.clone(),
+                    i.direct,
+                    state_path(&i.dest),
+                )
+            })
+        else {
             return;
         };
         // The browser's proxy needs its VPN extension's own login (#42): said, never bypassed.
@@ -7857,10 +7860,44 @@ impl App {
             self.dirty = true;
             return;
         }
+        // Hugging Face in China: a file of huggingface.co is fetched from the mirror itself
+        // (Options → Sites Logins → Hugging Face mirror), as HDM does, instead of asking the
+        // site's own address. A download already resumed from huggingface.co keeps that address
+        // and takes the mirror's parts beside it; one already on a mirror resumes there.
+        let mut fetch_url = url.clone();
+        let mut fetch_login = login.clone();
+        let mut fetch_context = context.clone();
+        let mut hf_mirrors = Vec::new();
+        if let Some(primary) = mdm_engine::hfmirror::primary(&url, self.settings.hf_mirror) {
+            let mirrors = mdm_engine::hfmirror::mirrors(&url, self.settings.hf_mirror);
+            let saved = mdm_engine::state::ResumeState::load(&state_file)
+                .ok()
+                .map(|s| s.url);
+            match saved {
+                Some(saved) if saved == url => hf_mirrors = mirrors,
+                Some(saved) if mdm_engine::hfmirror::is_mirror(&saved) => fetch_url = saved,
+                _ => fetch_url = primary,
+            }
+            if fetch_url != url {
+                // A mirror gets no login, cookie, referer or Hugging Face token.
+                fetch_login = None;
+                fetch_context.referer = None;
+                fetch_context.page_url = None;
+                fetch_context.origin = None;
+                fetch_context.cookies = None;
+                fetch_context.cookie_jar.clear();
+            }
+        }
         let RequestParts {
             mut headers,
             mut opts,
-        } = self.request_parts(&url, login.as_ref(), &context, direct, self.listed(id));
+        } = self.request_parts(
+            &fetch_url,
+            fetch_login.as_ref(),
+            &fetch_context,
+            direct,
+            self.listed(id),
+        );
         // Its own settings, from its Properties (#1778): above the site rules' and Options'.
         if let Some(own) = self
             .items
@@ -7871,12 +7908,8 @@ impl App {
             let limit = self.settings.connection_limit();
             crate::requestedit::apply_own(&own, &mut headers, &mut opts, limit);
         }
-        // Hugging Face in China: its files come through a mirror too (Options → Sites Logins →
-        // Hugging Face mirror), as parts beside its own address, once the mirror is shown to
-        // serve the same bytes (crates/engine/src/mirrors.rs). The download's own mirrors stay,
-        // and a mirror gets none of its login, cookie or token.
-        for mirror in mdm_engine::hfmirror::mirrors(&url, self.settings.hf_mirror) {
-            if mirror != url && !opts.mirrors.contains(&mirror) {
+        for mirror in hf_mirrors {
+            if mirror != fetch_url && !opts.mirrors.contains(&mirror) {
                 opts.mirrors.push(mirror);
             }
         }
@@ -7939,7 +7972,7 @@ impl App {
             _ => Destination::File(item.dest.clone()),
         };
         let request = Request {
-            url: item.url.clone(),
+            url: fetch_url,
             headers,
             dest,
         };

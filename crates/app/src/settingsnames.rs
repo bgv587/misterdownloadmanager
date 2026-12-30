@@ -132,10 +132,7 @@ const DNS_MODES: &[(&str, &str)] = &[
 /// Options → Sites Logins → Hugging Face mirror's choices, as `mdm_engine::hfmirror` numbers
 /// them.
 const HF_MIRRORS: &[(&str, &str)] = &[
-    (
-        "0",
-        crate::i18n::mark("Automatic (every mirror that serves the same file)"),
-    ),
+    ("0", crate::i18n::mark("Automatic (hf-mirror.net)")),
     (
         "1",
         crate::i18n::mark("hf-mirror.net (large files stay on the mirror)"),

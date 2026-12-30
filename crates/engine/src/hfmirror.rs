@@ -72,6 +72,32 @@ fn at(url: &Url, mirror: usize) -> Vec<Url> {
     on(url, BASES[mirror]).into_iter().collect()
 }
 
+/// The mirror `url` is fetched from instead of `huggingface.co`: the fixed one the mode names,
+/// or with [`AUTO`] the first, `hf-mirror.net` (which serves large files itself, without a
+/// redirect back to `huggingface.co`). None for [`DIRECT`] and for any other address.
+pub fn primary(url: &Url, mode: u8) -> Option<Url> {
+    if mode == DIRECT {
+        return None;
+    }
+    mirrors(url, mode).into_iter().next()
+}
+
+/// Whether `url` is already on one of Hugging Face's mirrors: a download resumed on one stays
+/// on the host it used, whatever the setting says now.
+pub fn is_mirror(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        matches!(
+            host.to_ascii_lowercase().as_str(),
+            "hf-mirror.net"
+                | "www.hf-mirror.net"
+                | "hf-mirror.com"
+                | "www.hf-mirror.com"
+                | "aifasthub.com"
+                | "www.aifasthub.com"
+        )
+    })
+}
+
 /// `url` on the mirror at `base`: its path (repository, revision and file) and its query (a
 /// dataset's `?download=true`, say), as they are written in the address, never re-encoded.
 fn on(url: &Url, base: &str) -> Option<Url> {
@@ -166,5 +192,31 @@ mod tests {
         assert!(mirrors(&page, AUTO).is_empty());
         let github = url("https://github.com/org/repo/releases/download/v1/a.zip");
         assert!(mirrors(&github, AUTO).is_empty());
+    }
+
+    #[test]
+    fn automatic_and_fixed_modes_pick_the_mirror_to_fetch_from() {
+        let file = url(
+            "https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-IQ3_S/Qwen4-35B-A3B-abliterated-UD-IQ3_S-00001-of-00002.gguf?download=true",
+        );
+        assert_eq!(
+            primary(&file, AUTO).unwrap().as_str(),
+            "https://hf-mirror.net/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/main/UD-IQ3_S/Qwen4-35B-A3B-abliterated-UD-IQ3_S-00001-of-00002.gguf?download=true"
+        );
+        assert_eq!(
+            primary(&file, HF_MIRROR_COM).unwrap().host_str(),
+            Some("hf-mirror.com")
+        );
+        assert_eq!(
+            primary(&file, AIFASTHUB).unwrap().host_str(),
+            Some("aifasthub.com")
+        );
+        assert!(primary(&file, DIRECT).is_none());
+        assert!(primary(&url("https://huggingface.co/org/tiny"), AUTO).is_none());
+        for mirror in ["hf-mirror.net", "hf-mirror.com", "aifasthub.com"] {
+            assert!(is_mirror(&url(&format!("https://{mirror}/a/b"))));
+        }
+        assert!(!is_mirror(&url("https://huggingface.co/a/b")));
+        assert!(!is_mirror(&url("https://hf-mirror.net.evil.test/a/b")));
     }
 }

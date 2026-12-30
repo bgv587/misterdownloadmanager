@@ -47,7 +47,7 @@ Most of what MDM chooses still wins: the folder and file name, the quality, the 
 
 ## Download Hugging Face files through a mirror {#hugging-face-mirror}
 
-**Hugging Face mirror...** decides how files of `huggingface.co` and `hf.co` are fetched. **Automatic** (the default) offers every mirror that serves the same file; `hf-mirror.net`, `hf-mirror.com` and `aifasthub.com` offer that one; **Direct** keeps Hugging Face's own servers only. A mirror's parts come beside the file's own address, and count only once they are shown to be the same file (`hf-mirror.net` serves large files itself, without pointing back at `huggingface.co`). The mirror gets no login, cookie or Hugging Face token: a gated repository needs **Direct**. A mirror sees which files you download. The choice takes effect the next time a download starts.
+**Hugging Face mirror...** decides how files of `huggingface.co` and `hf.co` are fetched. **Automatic** (the default) downloads them from `hf-mirror.net`; `hf-mirror.net`, `hf-mirror.com` and `aifasthub.com` pick that mirror; **Direct** keeps Hugging Face's own servers. The address is rewritten to the mirror, as HDM does (`hf-mirror.net` serves large files itself, without pointing back at `huggingface.co`). The mirror gets no login, cookie or Hugging Face token: a gated repository needs **Direct**. A mirror sees which files you download. The choice takes effect the next time a download starts; a download already running on `huggingface.co` can resume with the mirror's parts beside it.
 
 ## Sites whose certificate I trust {#certificates}
 
