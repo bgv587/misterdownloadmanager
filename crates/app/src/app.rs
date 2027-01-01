@@ -2187,6 +2187,14 @@ pub struct App {
     ui_ctx: egui::Context,
     /// The language screen readers were last told.
     a11y_lang: &'static str,
+    /// What the main window's live region tells a screen reader next, and what it shows now
+    /// (#1406): a download that finished or failed, by name. `pending` is said at the next
+    /// frame.
+    announce_pending: Vec<(bool, String)>,
+    /// When `announce_pending` waited for the main window to be in front (see
+    /// [`Self::take_announce`]): the moment it first waited.
+    announce_since: Option<std::time::Instant>,
+    announce_shown: String,
     /// Maximized as last seen (the saved size is the restored window's, not the screen's).
     maximized: Option<bool>,
     /// Linux, X11 and XWayland: the main window was left maximized; it is maximized again at the
@@ -2746,8 +2754,7 @@ pub struct App {
     theme_files_seen: u64,
     /// When `logic`'s every-2-seconds work last ran (crash state, torrents, #174).
     ticked: Option<Instant>,
-    /// The downloads the last copy ran when it started this one again after its graphics device
-    /// was lost (#2278, `crate::interrupted`): they go on at the first tick.
+    /// Downloads running when the last copy ended (#3979, #2278) go on at the first tick.
     interrupted: Vec<u64>,
     /// The main window's caption matches the mode.
     caption_set: bool,
@@ -3672,7 +3679,7 @@ impl App {
             ];
         }
         for q in &mut queues {
-            q.running = q.schedule.start_on_startup;
+            q.start_with_app();
         }
         let (next_id, mut items) = (loaded.next_id, loaded.items);
         // D-021: torrents are a category of their own (lists from before had them by file
@@ -3741,6 +3748,9 @@ impl App {
             #[cfg(target_os = "linux")]
             remaximize_seen: false,
             a11y_lang: "",
+            announce_pending: Vec::new(),
+            announce_since: None,
+            announce_shown: String::new(),
             ui_ctx: ctx.clone(),
             tree_keys: false,
             preview_keys: false,
@@ -4572,6 +4582,16 @@ impl App {
         it.status == Status::Complete && !it.moved_away && self.missing.no_file(&it.dest)
     }
 
+    /// What Share hands over of downloads `ids` (#2736: every one picked, not only a single one):
+    /// the finished ones' files, in their order, each with whether it was moved away.
+    fn to_share(&self, ids: &[u64]) -> Vec<(PathBuf, bool)> {
+        ids.iter()
+            .filter_map(|id| self.items.iter().find(|i| i.id == *id))
+            .filter(|i| i.status == Status::Complete)
+            .map(|i| (i.dest.clone(), i.moved_away))
+            .collect()
+    }
+
     /// The files of the downloads a menu on `target` acts on (the selection's, with None), looked
     /// at again beside the window as it opens: its entries follow the answer (#3674).
     fn recheck_chosen(&self, target: Option<u64>) {
@@ -4914,8 +4934,21 @@ impl App {
                 self.early_later.push(id);
             }
         } else if now {
-            let live = self.item(id).is_some_and(|i| i.live.is_some());
-            if !live {
+            let (live, complete) = self.item(id).map_or((false, false), |i| {
+                (i.live.is_some(), i.status == Status::Complete)
+            });
+            if complete {
+                // It finished behind the dialog: said and its box shown now.
+                if !self.headless
+                    && let Some(name) = self.item(id).map(|i| i.file_name.clone())
+                {
+                    let ctx = self.ui_ctx.clone();
+                    self.announce(&ctx, vec![(true, name)]);
+                }
+                if self.settings.show_complete {
+                    self.complete_window(id);
+                }
+            } else if !live {
                 self.start(id, true);
             } else if self.settings.show_progress && !self.progress.iter().any(|p| p.id == id) {
                 self.progress.push(
@@ -10128,11 +10161,12 @@ impl App {
             page,
             private: cmd.private,
         };
-        let Some(id) = crate::freshlink::waiting_for(&self.items, &offer) else {
+        let refreshing = |id| self.refresh_addrs.iter().any(|r| r.id == id);
+        let Some(id) = crate::freshlink::waiting_for(&self.items, &offer, refreshing) else {
             return false;
         };
         let source = crate::refreshdlg::Source::Browser(Box::new(cmd.clone()));
-        if self.refresh_addrs.iter().any(|r| r.id == id) {
+        if refreshing(id) {
             self.start_refresh_check(id, url.clone(), source, ctx);
             return true;
         }
@@ -10871,6 +10905,11 @@ impl App {
 
     /// Moves that are done beside the window (`mover.rs`): each applied ([`Self::apply_move`]).
     fn poll_moves(&mut self) {
+        #[cfg(target_os = "android")]
+        for closed in crate::android::closed_folders() {
+            (self.settings.folder_history).retain(|d| *d != closed);
+            self.dirty = true;
+        }
         for out in self.mover.take() {
             self.apply_move(out);
         }
@@ -13858,14 +13897,7 @@ impl App {
                 .category_dir(Category::General, &self.downloads);
             let slot = self.free_space.clone();
             self.rt.spawn_blocking(move || {
-                // The folder may not exist yet: its nearest existing parent's volume.
-                let at = dir
-                    .ancestors()
-                    .find(|d| d.is_dir())
-                    .map(std::path::Path::to_owned);
-                let free = at
-                    .and_then(|d| mdm_engine::disk::volume_of(&d))
-                    .map(|v| v.free);
+                let free = mdm_engine::disk::volume_of(&dir).map(|v| v.free);
                 slot.lock().unwrap().1 = free;
             });
         }
@@ -14876,6 +14908,7 @@ impl App {
                     && crate::wake::next_start(&sch, prev).is_some_and(|at| at <= now)
                 {
                     self.queues[q].running = true;
+                    self.queues[q].launch_run = None;
                 }
                 if let Some(t) = sch.stop_at
                     && queue::crossed(t, prev_s, now_s, moved)
@@ -14887,6 +14920,7 @@ impl App {
         let now = Instant::now();
         for q in 0..self.queues.len() {
             if !self.queues[q].running {
+                self.queues[q].launch_run = None;
                 continue;
             }
             // Each download's standing, looked up once (a linear search per queued id before).
@@ -14896,9 +14930,18 @@ impl App {
                 self.start(id, false);
             }
             let members = self.members(now);
+            self.queues[q].note_launch_run(|id| member_in(&members, id));
             if queue::finished(&self.queues[q], |id| member_in(&members, id)) {
                 self.queues[q].running = false;
-                self.queue_done(q);
+                // A download deleted meanwhile isn't one it finished.
+                let complete = |id| members.get(&id) == Some(&Member::Complete);
+                let acts = self.queues[q].acts_when_done(complete);
+                self.queues[q].launch_run = None;
+                if acts {
+                    self.queue_done(q);
+                } else {
+                    tracing::info!("a queue started with MDM and downloaded nothing: no when done");
+                }
             }
         }
         // The next wake follows the schedules (set again when they change). The computer is
@@ -15236,7 +15279,7 @@ impl App {
         }
     }
 
-    /// `target`: the right-clicked download, if any. Stop, Resume, Remove and the queue
+    /// `target`: the right-clicked download, if any. Stop, Resume, Remove, Share and the queue
     /// commands act on every selected download (or the right-clicked one outside the
     /// selection); the others on one download.
     fn run(&mut self, cmd: Cmd, target: Option<u64>, ctx: &egui::Context) {
@@ -15597,11 +15640,7 @@ impl App {
                     dialogs::preview_download(&file, link.is_some());
                 }
             }
-            Cmd::ShareFile => {
-                if let Some(d) = dest {
-                    dialogs::share_download(&d, moved_away);
-                }
-            }
+            Cmd::ShareFile => dialogs::share_downloads(self.to_share(&many)),
             Cmd::OpenFolder => {
                 if let Some(d) = dest {
                     dialogs::show_download_in_folder(&d, moved_away);
@@ -16149,6 +16188,7 @@ impl App {
             }
         }
         self.record_stats(&finished, &failed);
+        self.announce_ends(ctx, &finished, &failed);
         for id in &finished {
             self.heal_retry.remove(id);
             self.interactive_starts.remove(id);
@@ -16377,6 +16417,118 @@ impl App {
         if let Some(outcome) = self.saver.outcome() {
             self.report_save(outcome);
         }
+    }
+
+    /// A download ended: a polite live region tells a screen reader its name and how it
+    /// ended (#1406). Finished and failed are said; a stop isn't, the person did that
+    /// themselves. The main window says it, so it's heard whether Download complete shows or
+    /// not; a failure is said by the download's own progress window while that one is in front
+    /// (a reader takes a live region's news only from the window in front). While the main
+    /// window is hidden or minimized, the UI pass is asked for so the words arrive.
+    fn announce_ends(&mut self, ctx: &egui::Context, finished: &[u64], failed: &[u64]) {
+        // A server has no window to hear it, nor the phone's layout (Android's own
+        // notifications say so, android.rs): the words would wait for a frame that never comes.
+        if self.headless || phone::active(ctx) {
+            return;
+        }
+        // A download started early behind its Download File Info isn't news before the answer
+        // (`Self::adopt_early` says it then).
+        let early: Vec<u64> = self.file_infos.iter().filter_map(|f| f.early).collect();
+        let mut ended = Vec::new();
+        for (id, ok) in finished
+            .iter()
+            .map(|id| (*id, true))
+            .chain(failed.iter().map(|id| (*id, false)))
+            .filter(|(id, _)| !early.contains(id))
+        {
+            // A running queue tries its failed file again and again: said the first time only.
+            if !ok && self.failures.contains_key(&id) && self.queue_tries_again(id) {
+                continue;
+            }
+            let Some(item) = self.items.iter().find(|i| i.id == id) else {
+                continue;
+            };
+            let name = item.file_name.clone();
+            if !ok && let Some(p) = self.progress.iter_mut().find(|p| p.id == id && !p.hidden) {
+                let vid = egui::ViewportId::from_hash_of(("progress", id));
+                let in_front = ctx.input_for(vid, |i| i.viewport().focused);
+                if in_front != Some(false) {
+                    p.announce = failed_words(&name);
+                    // Its window is idle once the download failed (no figures move): a frame
+                    // of its own to draw the words.
+                    ctx.request_repaint_of(vid);
+                }
+                // Said once; by both while a new window doesn't know yet whether it is in front.
+                if in_front == Some(true) {
+                    continue;
+                }
+            }
+            ended.push((ok, name));
+        }
+        self.announce(ctx, ended);
+    }
+
+    /// Whether a running queue holds `id`, so that a failure of it is tried again.
+    fn queue_tries_again(&self, id: u64) -> bool {
+        self.queues
+            .iter()
+            .any(|q| q.running && q.items.contains(&id))
+    }
+
+    /// Downloads that ended (finished or not, and the file's name), for the main window's live
+    /// region.
+    fn announce(&mut self, ctx: &egui::Context, ended: Vec<(bool, String)>) {
+        if ended.is_empty() {
+            return;
+        }
+        // Several ended before a frame: said together, in the order they ended, so none is
+        // replaced by the next before it is spoken.
+        if self.announce_pending.is_empty() {
+            self.announce_since = Some(std::time::Instant::now());
+        }
+        self.announce_pending.extend(ended);
+        // A frame of its own: the main window draws none by itself while it is hidden or
+        // minimized, and a visible one may be idle until its next clock tick.
+        ctx.request_ui_pass(egui::ViewportId::ROOT);
+    }
+
+    /// Shows the live region's next words at this frame ([Self::announce_ends]). The same words
+    /// twice (a file downloaded again, a name that failed again) need a frame without them in
+    /// between: a live region is spoken when its text changes, and only then.
+    fn take_announce(&mut self, ctx: &egui::Context) {
+        if self.announce_pending.is_empty() {
+            return;
+        }
+        // NVDA takes a live region's news only from a window that is in front (its
+        // `shouldAcceptEvent`, eventHandler.py), and a download's progress window is in front
+        // as it ends: its brief "shown whole" (progress::SHOWN_WHOLE) over, the window closes
+        // and the main window is back in front, so the words wait a moment for it rather than
+        // being dropped. Not for long: in another app they're shown anyway (`announce_shown`),
+        // the reader getting them if it takes the news from there. `offscreen()`: a test copy's
+        // window never has the focus, and its checks read the tree from there.
+        let in_front = ctx.input(|i| i.viewport().focused) != Some(false);
+        let on_screen = !self.hidden
+            && ctx.input(|i| i.viewport().minimized != Some(true))
+            && !crate::offscreen();
+        if !in_front && on_screen {
+            let waited = self
+                .announce_since
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(800));
+            if waited {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+        }
+        let words = ended_words(&self.announce_pending);
+        if words == self.announce_shown {
+            // The same words as now: one frame without them first, so the change is heard.
+            self.announce_shown.clear();
+        } else {
+            self.announce_shown = words;
+            self.announce_pending.clear();
+            self.announce_since = None;
+        }
+        ctx.request_repaint();
     }
 
     /// Archive tests (#1661): `finished`'s downloads whose archive is to be tested wait for it
@@ -17339,6 +17491,8 @@ impl App {
         items.push(Radio("Aqua", Cmd::Theme("aqua"), true, on("aqua")));
         // i18n: View → Theme: a style theme's name (a white canvas, emerald fills, 6-point corners), a name: keep "Emerald" as written
         items.push(Radio("Emerald", Cmd::Theme("emerald"), true, on("emerald")));
+        // i18n: View → Theme: a style theme's name (frosted panes, translucent hairlines, 8-point corners), a name: keep "Glass" unless your language writes it otherwise
+        items.push(Radio("Glass", Cmd::Theme("glass"), true, on("glass")));
         let wal = crate::themefile::PYWAL;
         for e in self.theme_list.iter().filter(|e| e.path.is_some()) {
             if !files {
@@ -18819,6 +18973,8 @@ impl App {
             return self.paint_phone(ui);
         }
         let ctx = ui.ctx().clone();
+        // The live region's next words, when a download ended (#1406).
+        self.take_announce(&ctx);
         let full = ui.max_rect();
         // The client area, laid out from the right in a right-to-left interface (winui).
         let _surface = winui::Surface::enter(full.min.x, full.max.x);
@@ -19414,6 +19570,20 @@ impl App {
             chosen = Some((cmd, None));
         }
         self.status_strip(ui, o, w, h, ids.len());
+        // The polite live region a screen reader hears without the focus (#1406): what the
+        // last download that finished or failed is called, and how it ended. In the main
+        // window, so it works whether Download complete shows or not. A corner pixel: nothing
+        // is drawn, and no control is covered. Only there while it has words to say, as the
+        // video helpers' failure line is (#1978): the property is there exactly while the news
+        // is, never on an empty label.
+        if !self.announce_shown.is_empty() {
+            winui::readable_live(
+                ui,
+                egui::Rect::from_min_size(pos2(o.x, o.y + h - 1.0), egui::vec2(1.0, 1.0)),
+                ("download-announce", "main"),
+                &self.announce_shown,
+            );
+        }
         if let Some((i, pos)) = r.context {
             self.open_popup_asked(Popup::Item(i.map(|i| ids[i])), pos, &ctx);
         }
@@ -20521,6 +20691,11 @@ impl App {
         if self.a11y_lang != lang {
             ctx.set_language(Some(lang.to_owned()));
             self.a11y_lang = lang;
+            // The live region's last words were made in the other language (#1406): they go,
+            // and the next download that ends brings its own.
+            self.announce_shown.clear();
+            self.announce_pending.clear();
+            self.announce_since = None;
         }
         let s = &mut self.settings;
         let pane = (
@@ -24107,6 +24282,63 @@ fn unix_now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// A download that finished, as a screen reader hears it (#1406): its file name, and how it
+/// ended.
+pub(crate) fn finished_words(name: &str) -> String {
+    crate::i18n::fmt(
+        // i18n: a screen reader announces that a download finished; {name} = its file name
+        crate::i18n::t("{name} finished"),
+        &[("name", &crate::i18n::file_name(name))],
+    )
+}
+
+/// A download that failed, as a screen reader hears it (#1406): its file name, and how it
+/// ended.
+pub(crate) fn failed_words(name: &str) -> String {
+    crate::i18n::fmt(
+        // i18n: a screen reader announces that a download failed; {name} = its file name
+        crate::i18n::t("{name} failed"),
+        &[("name", &crate::i18n::file_name(name))],
+    )
+}
+
+/// The most downloads said by name at once (#1406): more are said as how many.
+const NAMED_AT_ONCE: usize = 3;
+
+/// What the main window's polite live region says when downloads ended (#1406; finished or not,
+/// and the file's name): each by its file name and how it ended, in their order; how many when
+/// more than [`NAMED_AT_ONCE`] ended together, whose names would talk for minutes.
+fn ended_words(ended: &[(bool, String)]) -> String {
+    if ended.len() > NAMED_AT_ONCE {
+        let ok = ended.iter().filter(|(ok, _)| *ok).count() as u64;
+        let bad = ended.len() as u64 - ok;
+        let mut said = Vec::new();
+        if ok > 0 {
+            said.push(dialogs::finished_count(ok));
+        }
+        if bad > 0 {
+            // i18n: a screen reader announces that several downloads failed at once; {n} = how many
+            said.push(crate::i18n::tn(
+                bad,
+                "{n} download failed",
+                "{n} downloads failed",
+            ));
+        }
+        return said.join("; ");
+    }
+    let said: Vec<String> = ended
+        .iter()
+        .map(|(ok, name)| {
+            if *ok {
+                finished_words(name)
+            } else {
+                failed_words(name)
+            }
+        })
+        .collect();
+    said.join("; ")
+}
+
 /// The finished downloads whose progress windows close at `now` (then Download complete opens):
 /// of the ones just `finished`, those without a window on screen (`shown`), at once. A window on
 /// screen first shows its download whole for a moment ([`progress::SHOWN_WHOLE`]; its bar glides
@@ -24477,7 +24709,7 @@ impl App {
         self.limit_restart_tick();
         self.debrid_tick();
         crate::crash::step(crate::crash::Step::Downloads);
-        // What the last copy ran when its graphics device was lost goes on (#2278).
+        // Continue the last copy's running downloads after the network and limits are ready.
         self.resume_pending();
         // What runs now, for a copy that ends to start again (renderer.rs `start_again`): the
         // downloads aren't the window's, and go on in the next copy.
@@ -24875,6 +25107,10 @@ impl App {
         let exit_us = model::awake_us();
         for item in &mut self.items {
             item.freeze_active(exit_us);
+            // A pause just before Exit can still be waiting for the job's last snapshot.
+            if item.status == Status::Downloading && self.stopped_by_hand.contains(&item.id) {
+                item.status = Status::Stopped;
+            }
         }
         // Android ends the app itself (the activity closed, the app swiped away, the app without
         // a screen a queue's alarm started, opened): the queues running go on at the next start
@@ -25009,9 +25245,18 @@ impl App {
         }
     }
 
-    /// The downloads the last copy ran as it started this one again (lib.rs, after a lost
-    /// graphics device: `crate::interrupted`), to resume at the first tick.
-    pub fn resume_at_start(&mut self, ids: Vec<u64>) {
+    /// Resume only the downloads saved running (#3979). After a graphics device loss the
+    /// previous copy left a more recent snapshot than the list (#2278); use that one instead.
+    pub fn resume_at_start(&mut self, mut ids: Vec<u64>) {
+        if ids.is_empty() {
+            for item in &mut self.items {
+                if std::mem::take(&mut item.resume_at_start) {
+                    ids.push(item.id);
+                }
+            }
+        }
+        // A graphics reset before the first tick can hand these on again.
+        crate::interrupted::share_running(ids.iter().copied());
         self.interrupted = ids;
     }
 
@@ -25023,9 +25268,7 @@ impl App {
         }
     }
 
-    /// The downloads that were running when MDM last ended without stopping them
-    /// (`crate::interrupted`: Android's ends, a lost graphics device's start again) start again
-    /// (a start reads its own resume state, as Resume's does).
+    /// A start reads its own resume state, as Resume does.
     pub(crate) fn resume_interrupted(&mut self, ids: &[u64]) {
         let mut over = Vec::new();
         for &id in ids {
@@ -25293,7 +25536,7 @@ pub(crate) fn copied_address(text: String) -> Option<(String, url::Url)> {
 /// (#2141): its file's own address (a video's stream), else its address; a web or FTP one only.
 fn file_origin(item: &Item) -> Option<String> {
     let url = item.file_url.as_ref().unwrap_or(&item.url);
-    matches!(url.scheme(), "http" | "https" | "ftp" | "ftps").then(|| url.to_string())
+    mdm_engine::supported(url).then(|| url.to_string())
 }
 
 /// The Referer to hand on with `url` where only one goes along (another MDM, an exported list):
@@ -25355,6 +25598,27 @@ fn send_error(e: &mdm_remote::client::Error) -> String {
         // i18n: Send to device: why it was not sent: the pairing code was refused
         Error::WrongCode { .. } | Error::NoCode | Error::TooSoon => t("the code was refused."),
         Error::File(e) | Error::Refuses(e) | Error::Refused(e) => e.clone(),
+    }
+}
+
+#[cfg(test)]
+mod file_origin_tests {
+    /// The address handed on with a finished file: any the engine downloads from, no other.
+    #[test]
+    fn a_web_or_ftp_address_is_named() {
+        let origin = |url: &str| {
+            super::file_origin(&crate::model::Item::new(
+                1,
+                url.parse().unwrap(),
+                "a.iso".into(),
+                crate::model::Category::General,
+            ))
+        };
+        for scheme in ["http", "https", "ftp", "ftps", "ftpes"] {
+            let url = format!("{scheme}://files.example/a.iso");
+            assert_eq!(origin(&url), Some(url));
+        }
+        assert_eq!(origin("magnet:?xt=urn:btih:0123456789abcdef"), None);
     }
 }
 
@@ -25423,6 +25687,127 @@ mod finished_window_tests {
         let close = finished_windows(vec![], |_| true, |id| id != 3, &mut finishing, later);
         assert!(close.is_empty());
         assert!(finishing.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::{Category, Item, Status, TestApp, TestRuntime, ended_words};
+    use std::path::PathBuf;
+
+    fn item(id: u64, name: &str, status: Status) -> Item {
+        let url = url::Url::parse(&format!("http://127.0.0.1:9/{name}")).unwrap();
+        let mut i = Item::new(id, url, PathBuf::from(name), Category::General);
+        i.status = status;
+        i
+    }
+
+    /// #1406: each download that ended is said by its file name and how it ended, in the order
+    /// they ended; more than three at once are counted instead of named.
+    #[test]
+    fn downloads_that_ended_are_said_by_name_and_counted_when_many() {
+        let end = |ok: bool, name: &str| (ok, name.to_owned());
+        assert_eq!(
+            ended_words(&[end(true, "one.zip"), end(false, "two.bin")]),
+            "one.zip finished; two.bin failed"
+        );
+        let four = [
+            end(true, "1"),
+            end(false, "2"),
+            end(true, "3"),
+            end(true, "4"),
+        ];
+        assert_eq!(
+            ended_words(&four),
+            "3 downloads finished; 1 download failed"
+        );
+        assert_eq!(
+            ended_words(&four[..3]),
+            "1 finished; 2 failed; 3 finished",
+            "three are still named"
+        );
+    }
+
+    fn app() -> TestApp {
+        let loaded = crate::store::Loaded {
+            next_id: 1,
+            items: Vec::new(),
+            columns: None,
+            settings: crate::settings::Settings::default(),
+            queues: Vec::new(),
+        };
+        TestApp::new(TestRuntime::idle(), loaded, crate::Start::Shown)
+    }
+
+    /// #1406: a queue that keeps trying a file that keeps failing says so once, not at every
+    /// try; without a running queue each failure is somebody's own try, and is said.
+    #[test]
+    fn a_queue_trying_again_says_the_failure_once() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.items = vec![item(1, "two.bin", Status::Error)];
+        app.queues.truncate(1);
+        app.queues[0].items = vec![1];
+        app.queues[0].running = true;
+        app.announce_ends(&ctx, &[], &[1]);
+        assert_eq!(app.announce_pending, [(false, "two.bin".to_owned())]);
+        app.announce_pending.clear();
+        // Counted as `poll` does after the first.
+        app.failures.insert(1, (std::time::Instant::now(), 1));
+        app.announce_ends(&ctx, &[], &[1]);
+        assert!(app.announce_pending.is_empty(), "the queue's next try");
+        app.queues[0].running = false;
+        app.announce_ends(&ctx, &[], &[1]);
+        assert_eq!(app.announce_pending.len(), 1, "started by hand");
+    }
+
+    /// #1406: the words stay in the live region until the next download ends; the same words
+    /// again clear it for one frame, so the change is heard, and aren't lost.
+    #[test]
+    fn the_same_words_clear_the_live_region_for_a_frame_and_are_kept() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let words = "one.zip finished".to_owned();
+        let end = |ok: bool, name: &str| (ok, name.to_owned());
+        app.announce_pending.push(end(true, "one.zip"));
+        app.take_announce(&ctx);
+        assert_eq!(app.announce_shown, words);
+        assert!(app.announce_pending.is_empty());
+        // The same news again: shown empty for a frame, then the words again.
+        app.announce_pending.push(end(true, "one.zip"));
+        app.take_announce(&ctx);
+        assert!(app.announce_shown.is_empty());
+        assert_eq!(app.announce_pending, [end(true, "one.zip")]);
+        app.take_announce(&ctx);
+        assert_eq!(app.announce_shown, words);
+        assert!(app.announce_pending.is_empty());
+        // Two downloads that ended before a frame are said together, in their order, so
+        // neither is replaced by the next before it is spoken.
+        app.announce_pending.push(end(true, "one.zip"));
+        app.announce_pending.push(end(false, "two.bin"));
+        app.take_announce(&ctx);
+        assert_eq!(app.announce_shown, "one.zip finished; two.bin failed");
+        assert!(app.announce_pending.is_empty());
+    }
+
+    /// #1406: a failure is also said in the download's own progress window, while it isn't known
+    /// yet which window is in front; a finished download in the main window only (its progress
+    /// window closes).
+    #[test]
+    fn a_failure_is_also_said_in_the_downloads_progress_window() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.items = vec![
+            item(2, "one.zip", Status::Complete),
+            item(1, "two.bin", Status::Error),
+        ];
+        app.progress.push(crate::progress::Progress::new(1, true));
+        app.announce_ends(&ctx, &[2], &[1]);
+        assert_eq!(app.progress[0].announce, "two.bin failed");
+        assert_eq!(
+            app.announce_pending,
+            [(true, "one.zip".to_owned()), (false, "two.bin".to_owned())]
+        );
     }
 }
 
@@ -29896,6 +30281,51 @@ mod start_disk_tests {
         TestApp::new(TestRuntime::idle(), loaded, start)
     }
 
+    /// #3890: Start on startup with Exit when done, and nothing left to download, closed MDM at
+    /// every start. It closes only once a download of that run finished.
+    #[test]
+    fn a_queue_that_starts_with_mdm_exits_only_after_a_download() {
+        let start = |status| {
+            let mut main = Queue::new("Main download queue", false);
+            main.schedule.start_on_startup = true;
+            main.schedule.exit_when_done = true;
+            main.items = vec![1];
+            let mut item = Item::new(
+                1,
+                address("a.bin"),
+                std::path::PathBuf::from("a.bin"),
+                Category::General,
+            );
+            item.status = Status::Complete;
+            let loaded = store::Loaded {
+                next_id: 100,
+                items: vec![item],
+                columns: None,
+                settings: Settings::default(),
+                queues: vec![main, Queue::new("Synchronization queue", true)],
+            };
+            let mut app = TestApp::new(TestRuntime::idle(), loaded, crate::Start::Shown);
+            app.items[0].status = status;
+            assert!(app.queues[0].running);
+            app.tick_queues();
+            app
+        };
+        let mut over = start(Status::Complete);
+        assert!(!over.queues[0].running);
+        assert!(over.turn_off.is_none(), "nothing was downloaded: MDM stays");
+        // Started again by hand, it acts as before.
+        over.queues[0].running = true;
+        over.tick_queues();
+        assert!(over.turn_off.is_some());
+
+        let mut app = start(Status::Downloading);
+        assert!(app.queues[0].running && app.turn_off.is_none());
+        app.items[0].status = Status::Complete;
+        app.tick_queues();
+        assert!(!app.queues[0].running);
+        assert!(app.turn_off.is_some(), "a download finished: Exit");
+    }
+
     fn address(name: &str) -> url::Url {
         url::Url::parse(&format!("http://127.0.0.1:9/{name}")).unwrap()
     }
@@ -33106,14 +33536,15 @@ mod fresh_address_tests {
             app.poll(&ctx);
         };
 
-        // Same expired URL from clipboard is rejected immediately.
+        // A stable address may work again. This one still answers 403.
         app.start_refresh_check(
             1,
             old_url.clone(),
             crate::refreshdlg::Source::Clipboard,
             &ctx,
         );
-        assert!(!app.refresh_addrs[0].is_checking());
+        assert!(app.refresh_addrs[0].is_checking());
+        wait_check(&mut app);
         assert!(app.refresh_addrs[0].error().is_some());
         assert_eq!(get(&app, 1).url, old_url);
 
@@ -33204,6 +33635,57 @@ mod fresh_address_tests {
                 again <= overlap,
                 "asked again for {again} bytes: {:?}",
                 e.range
+            );
+        }
+    }
+
+    /// #4102: a site can renew the download behind a stable public address. Only an open
+    /// Refresh window can take that address again, and only after checking the response.
+    #[test]
+    fn refresh_rechecks_the_same_address_before_resuming() {
+        let rt = &runtime();
+        let s = rt.block_on(LabServer::start(Config::default())).unwrap();
+        let port = s.addr().port();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("data.bin");
+        let (mut item, mut saved) = expired_row(rt, &s, &dest);
+        // The saved row names the stable address, not the expired redirect.
+        let stable = format!("http://127.0.0.1:{port}/gen/{SIZE}/data.bin?seed={SEED}");
+        item.url = stable.parse().unwrap();
+        saved.url = item.url.clone();
+        saved.write(&state_path(&dest)).unwrap();
+        item.page = None;
+        let mut app = app_with(rt, vec![item]);
+        let ctx = egui::Context::default();
+        let cmd = browser(&stable, SIZE, port);
+        let url = get(&app, 1).url.clone();
+        assert!(!app.take_fresh_address(&url, &cmd, &ctx));
+        app.run(Cmd::RefreshAddress, Some(1), &ctx);
+        s.clear_log();
+        app.handle_command(cmd, &ctx);
+        assert!(app.refresh_addrs[0].is_checking(), "check the same URL");
+        assert!(get(&app, 1).waits_for_address);
+        let end = Instant::now() + Duration::from_secs(30);
+        while get(&app, 1).status != Status::Complete {
+            assert!(
+                Instant::now() < end,
+                "resume failed: {:?}",
+                get(&app, 1).error
+            );
+            app.poll(&ctx);
+            // sleep-ok: yield between status polls until completion or the deadline.
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(app.items.len(), 1);
+        assert!(app.refresh_addrs.is_empty());
+        let mut want = vec![0; SIZE as usize];
+        content::fill(SEED, 0, &mut want);
+        assert!(std::fs::read(&dest).unwrap() == want, "content mismatch");
+        for e in s.log() {
+            let again = on_disk(e.range.as_deref(), &saved);
+            assert!(
+                again <= Options::default().verify_overlap,
+                "reread {again} bytes"
             );
         }
     }
@@ -33564,6 +34046,56 @@ mod killed_tests {
         assert_eq!(untouched, saved, "the first row's state is as it was");
     }
 
+    pub(super) fn saved_list(p: &std::path::Path, items: &[Item]) -> store::Loaded {
+        let layout = list::ListState::default().layout();
+        store::save_to(p, 10, items, &layout, &Settings::default(), &[]).unwrap();
+        store::load_from(
+            p,
+            store::Loaded {
+                next_id: 1,
+                items: Vec::new(),
+                columns: None,
+                settings: Settings::default(),
+                queues: Vec::new(),
+            },
+        )
+    }
+
+    /// #3979: an ordinary restart has no separate list of ids from the graphics driver.
+    #[test]
+    fn an_ordinary_restart_continues_a_download_and_leaves_a_paused_one_alone() {
+        let rt = &runtime();
+        let (s, url) = server(rt);
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("data.bin");
+        let saved = cut_off(rt, &s, &url, &dest);
+        let mut running = Item::new(1, url.clone(), dest.clone(), Category::General);
+        running.downloaded = saved.downloaded();
+        running.size = Some(SIZE);
+        running.status = Status::Downloading;
+        let mut paused = as_added(2, &url, &dir.path().join("paused.bin"));
+        paused.status = Status::Stopped;
+        let p = dir.path().join("downloads.json");
+        let loaded = saved_list(&p, &[running, paused]);
+        let mut app = TestApp::on(rt, loaded, crate::Start::Shown);
+        s.clear_log();
+        app.resume_at_start(Vec::new());
+        app.resume_pending();
+        assert_eq!(get(&app, 1).status, Status::Downloading);
+        assert_eq!(get(&app, 2).status, Status::Stopped);
+        finish(&mut app, 1);
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), SIZE);
+        settled(rt, &s);
+        for e in &s.log() {
+            assert!(
+                on_disk(e.range.as_deref(), &saved) <= Options::default().verify_overlap,
+                "{:?}",
+                e.range
+            );
+        }
+        assert!(!dir.path().join("paused.bin").exists());
+    }
+
     /// #2278: a copy that ended to start again after its graphics device was lost (a driver
     /// reset) left its running download as the list saved it, stopped at the next start; the new
     /// copy carries it on from where it was, and leaves the others as they were.
@@ -33611,6 +34143,23 @@ mod killed_tests {
         // Once: a later tick starts nothing again.
         app.resume_pending();
         assert_eq!(get(&app, 2).status, Status::Stopped);
+    }
+
+    #[test]
+    fn an_ordinary_restart_does_not_start_a_stale_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let url = "http://127.0.0.1:9/data.bin".parse().unwrap();
+        let mut running = as_added(1, &url, &dir.path().join("data.bin"));
+        running.status = Status::Downloading;
+        let mut empty = saved_list(&p, &[running]);
+        empty.items.clear();
+        std::fs::rename(&p, p.with_extension("json.bak")).unwrap();
+        let loaded = store::load_from(&p, empty);
+        assert_eq!(loaded.items.len(), 1);
+        let mut app = TestApp::new(TestRuntime::idle(), loaded, crate::Start::Shown);
+        app.resume_at_start(Vec::new());
+        assert!(app.interrupted.is_empty(), "{:?}", app.interrupted);
     }
 }
 
@@ -34273,6 +34822,39 @@ mod delete_missing_tests {
             !app.settings.confirm_delete,
             "confirm_delete setting unchanged"
         );
+    }
+
+    /// #2736: Share with several downloads picked did nothing: it took the picked one only when
+    /// there was exactly one. It hands over every finished one's file that is there.
+    #[test]
+    fn share_takes_every_finished_download_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["a.jpg", "b.jpg", "moved-back.mp4", "half.bin"] {
+            std::fs::write(at(name), b"ok").unwrap();
+        }
+        std::fs::create_dir(at("torrent")).unwrap();
+        let mut app = app_with_items(
+            vec![
+                make_item(1, at("a.jpg"), Status::Complete, false),
+                make_item(2, at("gone.jpg"), Status::Complete, false),
+                make_item(3, at("half.bin"), Status::Stopped, false),
+                make_item(4, at("b.jpg"), Status::Complete, false),
+                make_item(5, at("moved-back.mp4"), Status::Complete, true),
+                make_item(6, at("torrent"), Status::Complete, false),
+            ],
+            true,
+        );
+        app.selection.set_many(&[1, 2, 3, 4, 5, 6]);
+        let picked = app.to_share(&app.targets(None));
+        assert_eq!(
+            dialogs::shareable(&picked),
+            [at("a.jpg"), at("b.jpg"), at("moved-back.mp4")]
+        );
+        // One picked, or a menu on a download outside the selection: that one.
+        app.selection.set(4);
+        assert_eq!(app.to_share(&app.targets(None)), [(at("b.jpg"), false)]);
+        assert_eq!(app.to_share(&app.targets(Some(1))), [(at("a.jpg"), false)]);
     }
 
     #[test]
@@ -36669,6 +37251,42 @@ mod finished_torrent_files_tests {
 
     fn one(app: &App) -> &Item {
         app.items.iter().find(|i| i.id == 1).unwrap()
+    }
+
+    /// #3979, #3940: downloading at exit is different from sharing a finished torrent.
+    #[test]
+    fn an_ordinary_restart_only_resumes_running_torrents_and_respects_the_share_ratio() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let row = |id, status, uploaded| {
+            let mut i = finished(dir.path());
+            i.id = id;
+            i.status = status;
+            if status != Status::Complete {
+                i.downloaded = 50;
+            }
+            let t = i.torrent.as_mut().unwrap();
+            t.hash = format!("{id:040x}");
+            t.uploaded = uploaded;
+            i
+        };
+        let loaded = super::killed_tests::saved_list(
+            &p,
+            &[
+                row(1, Status::Downloading, 0),
+                row(2, Status::Stopped, 0),
+                row(3, Status::Queued, 0),
+                row(4, Status::Complete, 99),
+                row(5, Status::Complete, 100),
+                row(6, Status::Complete, 101),
+            ],
+        );
+        let mut app = TestApp::new(TestRuntime::idle(), loaded, crate::Start::Shown);
+        app.resume_at_start(Vec::new());
+        assert_eq!(app.interrupted, [1]);
+        app.settings.torrent_share_asked = true;
+        let seeds: Vec<_> = app.complete_torrents().iter().map(|t| t.id).collect();
+        assert_eq!(seeds, [4]);
     }
 
     /// The Source column (#3707) says Magnet for a torrent added from a magnet link, Torrent for

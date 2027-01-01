@@ -6112,6 +6112,17 @@ fn button_face(
     }
 }
 
+/// How far from a button's ends its bottom edge starts, with corners of `radius`: a small part's
+/// where the corners end; a push button's and a drop-down's 3 points in, and further with corners
+/// of more than 6 points, whose curve would leave the line's ends outside the button.
+fn bottom_edge_inset(shape: Shape, radius: f32) -> f32 {
+    if shape == Shape::Small {
+        radius
+    } else {
+        (radius - 3.0).max(3.0)
+    }
+}
+
 /// A push button's face, edge and bottom line in the theme's button style (`palette::ButtonLook`):
 /// flat (Windows 11, KDE), or shaded toward the theme's `gloss` (Luna, Aero, Aqua), as `shape`
 /// says it is used. Every button and every part drawn as one comes here. Its corners' radius.
@@ -6144,10 +6155,9 @@ fn paint_button(
             Stroke::new(m.border, face.border),
             StrokeKind::Inside,
         );
-        // The bottom edge: a push button's and a drop-down's 3 points in from its ends, a small
-        // part's from its corners (none on one too low for it).
+        // The bottom edge (none on a small part too low for it).
         if shape != Shape::Small || rc.height() >= 14.0 {
-            let inset = if shape == Shape::Small { radius } else { 3.0 };
+            let inset = bottom_edge_inset(shape, radius);
             hline(
                 p,
                 rc.left() + inset,
@@ -11332,6 +11342,29 @@ mod tests {
         assert_eq!(ITEM_ICON_ROOM, MARK + 5.0);
     }
 
+    /// #45 (Glass, 8-point corners): a button's bottom edge stays between its rounded corners, at
+    /// every radius a theme can give its buttons; at up to 6 points it starts where it always did.
+    #[test]
+    fn a_buttons_bottom_edge_stays_between_its_corners() {
+        for half_points in 0..=28u8 {
+            let radius = f32::from(half_points) / 2.0;
+            // How far in from the button's end its corner's curve is, at the middle of the
+            // bottom point (half a point up), where the edge is drawn.
+            let across = radius - 0.5;
+            let curve = radius - (radius * radius - across * across).max(0.0).sqrt();
+            for shape in [Shape::Push, Shape::DropDown, Shape::Small] {
+                let inset = bottom_edge_inset(shape, radius);
+                assert!(
+                    curve - inset < 1.0,
+                    "{shape:?}, radius {radius}: the edge starts {inset} in, the curve {curve:.2}"
+                );
+                if shape != Shape::Small && radius <= 6.0 {
+                    assert_eq!(inset, 3.0, "{shape:?}, radius {radius}");
+                }
+            }
+        }
+    }
+
     /// #2008: a message line's mark goes at its x, its text after it; no mark, no room taken.
     #[test]
     fn a_message_lines_text_hangs_after_its_mark() {
@@ -14909,4 +14942,36 @@ pub fn bar_chart(ui: &Ui, rc: Rect, values: &[u64], tips: &[String], id: &str) {
         GROUP_LINE(),
     );
     readable(ui, rc, (id, "all"), &tips.join(", "));
+}
+
+#[cfg(test)]
+mod live_region_tests {
+    use super::*;
+    use egui::accesskit::{Live, Role};
+
+    /// #1406: the polite live region is a Label whose words are its value and whose Live is
+    /// Polite, so a screen reader speaks them as they change without the focus.
+    #[test]
+    fn a_live_region_is_a_polite_label_with_its_words() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rc = Rect::from_min_size(pos2(0.0, 0.0), vec2(1.0, 1.0));
+            readable_live(ui, rc, ("announce", "test"), "one.zip finished");
+        });
+        out.textures_delta.clear();
+        let tree = out
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit is on");
+        let node = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.value() == Some("one.zip finished"))
+            .expect("the live region's node");
+        assert_eq!(node.role(), Role::Label);
+        assert_eq!(node.live(), Some(Live::Polite));
+        assert_eq!(node.label(), None, "a Label is named by its value");
+    }
 }

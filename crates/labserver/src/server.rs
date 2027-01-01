@@ -69,7 +69,9 @@ use tokio::task::JoinHandle;
 
 use crate::content;
 use crate::faults::{CLEARANCE, Faults, challenge_page, every, has_cookie, parse_flag};
-use crate::{debrid, drive, itch, lulustream, mediafire, pages, rapidgator, streams, wetransfer};
+use crate::{
+    debrid, drive, filekeeper, itch, lulustream, mediafire, pages, rapidgator, streams, wetransfer,
+};
 
 const CHUNK: u64 = 64 * 1024;
 
@@ -488,6 +490,7 @@ impl LabServer {
             .route("/hlsg/{site}/{track}/{file}", get(streams::hlsg_file))
             .route("/dash/manifest.mpd", get(streams::dash_manifest))
             .route("/dash/protected.mpd", get(streams::dash_protected))
+            .route("/dash/sound.mpd", get(streams::dash_as_sound))
             .route("/dash/{rep}/{file}", get(streams::dash_file))
             .route("/hls2/playlist", get(streams::hls2_playlist))
             .route("/hls2/seg", get(streams::hls2_segment))
@@ -840,6 +843,10 @@ async fn by_host(
         let (name, port) = (name.to_owned(), port.to_owned());
         return lulustream::handle(shared, peer, method, uri, headers, &body, &name, &port).await;
     }
+    if filekeeper::HOSTS.contains(&name) {
+        let (name, port) = (name.to_owned(), port.to_owned());
+        return filekeeper::handle(shared, peer, method, uri, headers, &body, &name, &port).await;
+    }
     if wetransfer::HOSTS.contains(&name) {
         let (name, port) = (name.to_owned(), port.to_owned());
         return wetransfer::handle(shared, peer, method, uri, headers, &body, &name, &port).await;
@@ -1117,6 +1124,7 @@ GET /dash/manifest.mpd  (application/dash+xml) the same tracks as Representation
     SegmentTemplate: /dash/{720p,360p,audio}/init.mp4 and seg1..3.m4s (video/mp4, audio/mp4)
 GET /dash/protected.mpd  the same, each AdaptationSet marked encrypted (CENC, Widevine's
     ContentProtection), as a DRM-protected stream's manifest is
+GET /dash/sound.mpd  the same manifest sent with a media file's type
 GET /hlsg/{SITE}/master.m3u8  the HLS stream again (/hlsg/SITE/{720p,360p,audio}/...), only for
     a page of SITE (host:port): 403 to any request, the playlists' and each segment's, without
     Origin: http://SITE and a Referer under it, as a site's video server checks (#900)

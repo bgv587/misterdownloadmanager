@@ -6642,7 +6642,8 @@ pub fn message(ctx: &egui::Context, id: &str, title: &str, text: &str) -> Outcom
         winui::LIGHT_BG(),
         |ui, o| {
             let p = ui.painter().clone();
-            let lines = winui::paragraph(
+            let lines = winui::readable_paragraph_live(
+                ui,
                 &p,
                 o.x + 16.0,
                 o.y + 24.0,
@@ -6650,6 +6651,7 @@ pub fn message(ctx: &egui::Context, id: &str, title: &str, text: &str) -> Outcom
                 winui::LIGHT_TEXT(),
                 o.x + width - 16.0,
                 13.0,
+                ("notice-text", id),
             );
             grow_to(ui.ctx(), id, lines, 1);
             let ok = winui::button_light(
@@ -8507,6 +8509,57 @@ pub fn share_download(path: &Path, moved_away: bool) {
             }
         });
     });
+}
+
+/// The downloads picked on the phone (each file, and whether it was moved away) to Android's
+/// share sheet, all at once (#2736). Those whose file is gone, and folders (a torrent's), which
+/// the share sheet doesn't take, stay out; with one file left, or none, it is as
+/// [`share_download`] of it, which says when the file is gone.
+pub fn share_downloads(picked: Vec<(PathBuf, bool)>) {
+    if let [(path, moved_away)] = picked.as_slice() {
+        share_download(path, *moved_away);
+        return;
+    }
+    crate::launch::spawn("share", move || {
+        let files = shareable(&picked);
+        match files.as_slice() {
+            [] | [_] => {
+                let one = files.first();
+                let kept = picked.iter().find(|(p, _)| one.is_none_or(|f| f == p));
+                if let Some((path, moved_away)) = kept {
+                    share_download(path, *moved_away);
+                }
+            }
+            [first, ..] => {
+                hand_over(first, false, |_| share_now(&files));
+            }
+        }
+    });
+}
+
+/// The files of `picked` that are there to share. File calls: never on the window's thread.
+pub fn shareable(picked: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    picked
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|p| p.is_file())
+        .cloned()
+        .collect()
+}
+
+/// `files` to Android's share sheet together: a JSON list of their paths, as Java reads it
+/// (`Opener`, Platform.kt).
+#[cfg(target_os = "android")]
+fn share_now(files: &[PathBuf]) -> Result<(), String> {
+    let paths: Vec<_> = files.iter().map(|p| p.to_string_lossy()).collect();
+    let list = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+    crate::android::open_with_system("share-many", &list)
+}
+
+/// No share sheet elsewhere ([`share_download`]).
+#[cfg(not(target_os = "android"))]
+fn share_now(_files: &[PathBuf]) -> Result<(), String> {
+    Ok(())
 }
 
 /// [`Duplicate`]'s answer "Add the duplicate with a numbered file name" (as Options numbers it).
@@ -10840,6 +10893,36 @@ mod tests {
         // The archive back at its place (downloaded again): itself, not the folder.
         std::fs::write(&archive, b"an archive").unwrap();
         assert_eq!(opens_as(&archive), archive, "the archive is there");
+    }
+
+    #[test]
+    fn screen_reader_gets_the_complete_notice() {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        winui::install_fonts(&mut defs, None);
+        ctx.set_fonts(defs);
+        ctx.enable_accesskit();
+        let text = "Could not open the file.\nThe operation was cancelled.";
+        let frame = || {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = message(ui.ctx(), "notice", "Open", text);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        // The embedded window's first pass measures it before it becomes visible.
+        let _ = frame();
+        let tree = frame()
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit is on");
+        let notice = tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.label() == Some(text) || node.value() == Some(text))
+            .unwrap_or_else(|| panic!("missing message in {:?}", tree.nodes));
+        assert_eq!(notice.live(), Some(egui::accesskit::Live::Polite));
     }
 
     /// Download complete's time line (#2433): none for a download whose time isn't known, the
